@@ -2,20 +2,15 @@ package server
 
 import "github.com/gofiber/fiber/v3"
 
-func router(app *fiber.App) {
-	app.Get("/file", func(c *fiber.Ctx) error {
-		return nil
-	})
+// registerRoutes wires HTTP endpoints to handlers.
+func registerRoutes(app *fiber.App, handler *Handler, secret string) {
+	app.Get("/ping", handler.Ping)
 
-	app.Post("/file", func(c *fiber.Ctx) error {
-		return nil
-	})
+	auth := xSignatureMiddleware(secret)
+	app.Post("/file", auth, handler.Upload)
+	app.Get("/file/:id", auth, handler.Download)
 
-	app.Delete("/file", func(c *fiber.Ctx) error {
-		return nil
-	})
-
-	app.Use(func(ctx fiber.Ctx) error {
-		return ctx.SendStatus(fiber.StatusNotFound)
+	app.Use(func(c fiber.Ctx) error {
+		return c.SendStatus(fiber.StatusNotFound)
 	})
 }

@@ -28,10 +28,10 @@ type failReader struct{}
 
 func (failReader) Read([]byte) (int, error) { return 0, errBoom }
 
-func openTestStore(t *testing.T) (*storage.Store, string) {
+func openTestStore(t *testing.T, opts ...storage.Option) (*storage.Store, string) {
 	t.Helper()
 	dir := t.TempDir()
-	store, err := storage.Open(dir)
+	store, err := storage.Open(dir, opts...)
 	require.NoError(t, err, "Open")
 	t.Cleanup(func() { _ = store.Close() })
 	return store, dir
@@ -64,80 +64,82 @@ func noTmpFiles(t *testing.T, dir string) {
 	}
 }
 
-func mustUpload(t *testing.T, s *storage.Store, ext, content string) storage.ID {
+func mustSave(t *testing.T, s *storage.Store, ext, content string) storage.Stored {
 	t.Helper()
-	id, err := s.UploadFile(ext, strings.NewReader(content))
-	require.NoError(t, err, "UploadFile")
-	return id
+	stored, err := s.Save(ext, strings.NewReader(content))
+	require.NoError(t, err, "Save")
+	return stored
 }
 
-func readFile(t *testing.T, s *storage.Store, id storage.ID, ext string) []byte {
+func readFile(t *testing.T, s *storage.Store, stored storage.Stored, ext string) []byte {
 	t.Helper()
-	f, err := s.Open(id, ext)
-	require.NoError(t, err, "Open(%s%s)", id, ext)
+	f, err := s.Open(stored.Folder, stored.ID, ext)
+	require.NoError(t, err, "Open(%s/%s%s)", stored.Folder, stored.ID, ext)
 	defer f.Close()
 	b, err := io.ReadAll(f)
 	require.NoError(t, err, "ReadAll")
 	return b
 }
 
-func diskPath(dir string, id storage.ID, ext string) string {
-	s := id.String()
-	return filepath.Join(dir, s[0:2], s[2:4], s[4:]+ext)
+func diskPath(dir, folder string, id storage.UID, ext string) string {
+	return filepath.Join(dir, folder, id.String()+ext)
 }
 
-// ---------- UploadFile ----------
+// ---------- Save ----------
 
 var (
-	layoutTxt   = regexp.MustCompile(`^[0-9A-F]{2}/[0-9A-F]{2}/[0-9A-HJKMNP-TV-Z]{8}\.txt$`)
-	layoutNoExt = regexp.MustCompile(`^[0-9A-F]{2}/[0-9A-F]{2}/[0-9A-HJKMNP-TV-Z]{8}$`)
+	layoutTxt   = regexp.MustCompile(`^0/[0-9A-HJKMNP-TV-Z]{12}\.txt$`)
+	layoutNoExt = regexp.MustCompile(`^0/[0-9A-HJKMNP-TV-Z]{12}$`)
 )
 
-func TestUploadFile_RoundTripAndLayout(t *testing.T) {
+func TestSave_RoundTripAndLayout(t *testing.T) {
 	store, dir := openTestStore(t)
 
 	const payload = "hello go 1.27"
-	id := mustUpload(t, store, ".txt", payload)
+	stored := mustSave(t, store, ".txt", payload)
 
-	require.Equal(t, payload, string(readFile(t, store, id, ".txt")))
+	require.Equal(t, "0", stored.Folder)
+	require.Equal(t, int64(len(payload)), stored.Size)
+	require.Equal(t, payload, string(readFile(t, store, stored, ".txt")))
 
 	files := listFiles(t, dir)
 	require.Len(t, files, 1)
 	require.Regexp(t, layoutTxt, files[0])
-	assert.Equal(t, id.String()+".txt", strings.ReplaceAll(files[0], "/", ""), "path does not encode ID")
+	assert.Equal(t, stored.ID.String()+".txt", filepath.Base(files[0]), "file name must be <uid><ext>")
 	noTmpFiles(t, dir)
 }
 
-func TestUploadFile_EmptyExt(t *testing.T) {
+func TestSave_EmptyExt(t *testing.T) {
 	store, dir := openTestStore(t)
 
-	id := mustUpload(t, store, "", "no extension")
-	require.Equal(t, "no extension", string(readFile(t, store, id, "")))
+	stored := mustSave(t, store, "", "no extension")
+	require.Equal(t, "no extension", string(readFile(t, store, stored, "")))
 
 	files := listFiles(t, dir)
 	require.Len(t, files, 1)
 	require.Regexp(t, layoutNoExt, files[0])
 }
 
-func TestUploadFile_EmptyContent(t *testing.T) {
+func TestSave_EmptyContent(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	id := mustUpload(t, store, ".txt", "")
-	require.Empty(t, readFile(t, store, id, ".txt"))
+	stored := mustSave(t, store, ".txt", "")
+	require.Zero(t, stored.Size)
+	require.Empty(t, readFile(t, store, stored, ".txt"))
 }
 
-func TestUploadFile_ExtBoundary(t *testing.T) {
+func TestSave_ExtBoundary(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	for _, ext := range []string{".a", ".abcdefgh", ".jpg", ".tar0"} { // 1..8 символов
+	for _, ext := range []string{".a", ".abcdefgh", ".jpg", ".tar0"} { // 1..8 characters
 		t.Run("ok"+ext, func(t *testing.T) {
-			id := mustUpload(t, store, ext, "x")
-			require.Equal(t, "x", string(readFile(t, store, id, ext)))
+			stored := mustSave(t, store, ext, "x")
+			require.Equal(t, "x", string(readFile(t, store, stored, ext)))
 		})
 	}
 }
 
-func TestUploadFile_BadExt(t *testing.T) {
+func TestSave_BadExt(t *testing.T) {
 	bad := []string{
 		"jpg", ".", ".JPG", ".jp g", ".a/b", ".a\\b", "../evil", "/etc/passwd",
 		".a.b", ".abcdefghi", ".é", "..", ".\x00",
@@ -146,90 +148,148 @@ func TestUploadFile_BadExt(t *testing.T) {
 		t.Run(fmt.Sprintf("%q", ext), func(t *testing.T) {
 			store, dir := openTestStore(t)
 
-			_, err := store.UploadFile(ext, strings.NewReader("x"))
+			_, err := store.Save(ext, strings.NewReader("x"))
 			require.ErrorIs(t, err, storage.ErrBadExt)
 			require.Empty(t, listFiles(t, dir), "files created despite bad ext")
 		})
 	}
 }
 
-func TestUploadFile_ReaderError(t *testing.T) {
+func TestSave_ReaderError(t *testing.T) {
 	store, dir := openTestStore(t)
 
-	_, err := store.UploadFile(".txt", failReader{})
+	_, err := store.Save(".txt", failReader{})
 	require.ErrorIs(t, err, errBoom)
 	require.Empty(t, listFiles(t, dir), "files left after failed upload")
 }
 
-func TestUploadFile_PartialReadLeavesNothing(t *testing.T) {
+func TestSave_PartialReadLeavesNothing(t *testing.T) {
 	store, dir := openTestStore(t)
 
 	r := io.MultiReader(strings.NewReader("partial data"), failReader{})
-	_, err := store.UploadFile(".txt", r)
+	_, err := store.Save(".txt", r)
 	require.ErrorIs(t, err, errBoom)
 	require.Empty(t, listFiles(t, dir), "files left after partial upload")
 }
 
-func TestUploadFile_LargePayload(t *testing.T) {
+func TestSave_LargePayload(t *testing.T) {
 	store, _ := openTestStore(t)
 
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 3<<16) // 3 MiB
-	id, err := store.UploadFile(".bin", bytes.NewReader(payload))
-	require.NoError(t, err, "UploadFile")
+	stored, err := store.Save(".bin", bytes.NewReader(payload))
+	require.NoError(t, err, "Save")
 
-	got := readFile(t, store, id, ".bin")
+	got := readFile(t, store, stored, ".bin")
 	require.True(t, bytes.Equal(got, payload), "payload mismatch: got %d bytes, want %d", len(got), len(payload))
+	require.Equal(t, int64(len(payload)), stored.Size)
 }
 
-func TestUploadFile_UniqueIDsSequential(t *testing.T) {
+func TestSave_UniqueIDsSequential(t *testing.T) {
 	store, dir := openTestStore(t)
 
 	n := 200
 	if testing.Short() {
 		n = 20
 	}
-	seen := make(map[storage.ID]struct{}, n)
+	seen := make(map[storage.UID]struct{}, n)
 	for i := range n {
-		id := mustUpload(t, store, ".txt", fmt.Sprintf("payload-%d", i))
-		require.NotContains(t, seen, id, "duplicate ID %s", id)
-		seen[id] = struct{}{}
+		stored := mustSave(t, store, ".txt", fmt.Sprintf("payload-%d", i))
+		require.NotContains(t, seen, stored.ID, "duplicate ID %s", stored.ID)
+		seen[stored.ID] = struct{}{}
 	}
 	require.Len(t, listFiles(t, dir), n)
 	noTmpFiles(t, dir)
 }
 
-func TestUploadFile_Concurrent(t *testing.T) {
+func TestSave_Concurrent(t *testing.T) {
 	store, dir := openTestStore(t)
 
 	const n = 32
-	ids := make([]storage.ID, n)
+	stored := make([]storage.Stored, n)
 	errs := make([]error, n)
 
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			ids[i], errs[i] = store.UploadFile(".txt", strings.NewReader(fmt.Sprintf("payload-%d", i)))
+			stored[i], errs[i] = store.Save(".txt", strings.NewReader(fmt.Sprintf("payload-%d", i)))
 		})
 	}
 	wg.Wait()
 
-	seen := make(map[storage.ID]struct{}, n)
+	seen := make(map[storage.UID]struct{}, n)
 	for i := range n {
-		require.NoError(t, errs[i], "upload %d", i)
-		require.NotContains(t, seen, ids[i], "duplicate ID %s", ids[i])
-		seen[ids[i]] = struct{}{}
+		require.NoError(t, errs[i], "save %d", i)
+		require.NotContains(t, seen, stored[i].ID, "duplicate ID %s", stored[i].ID)
+		seen[stored[i].ID] = struct{}{}
 
-		assert.Equal(t, fmt.Sprintf("payload-%d", i), string(readFile(t, store, ids[i], ".txt")), "upload %d", i)
+		assert.Equal(t, fmt.Sprintf("payload-%d", i), string(readFile(t, store, stored[i], ".txt")), "save %d", i)
 	}
 	noTmpFiles(t, dir)
 }
 
-func TestUploadFile_AfterClose(t *testing.T) {
+func TestSave_AfterClose(t *testing.T) {
 	store, _ := openTestStore(t)
 
 	require.NoError(t, store.Close(), "Close")
-	_, err := store.UploadFile(".txt", strings.NewReader("x"))
-	require.Error(t, err, "UploadFile on closed store must return an error")
+	_, err := store.Save(".txt", strings.NewReader("x"))
+	require.Error(t, err, "Save on closed store must return an error")
+}
+
+func TestMaxFilesPerFolderDefault(t *testing.T) {
+	assert.Equal(t, 1<<16, storage.MaxFilesPerFolder)
+}
+
+// ---------- Folder rollover ----------
+
+func TestSave_FolderRollover(t *testing.T) {
+	store, dir := openTestStore(t, storage.WithMaxFilesPerFolder(2))
+
+	perFolder := map[string]int{}
+	for i := range 5 {
+		stored := mustSave(t, store, ".txt", fmt.Sprintf("payload-%d", i))
+		perFolder[stored.Folder]++
+		require.Equal(t, fmt.Sprintf("payload-%d", i), string(readFile(t, store, stored, ".txt")))
+	}
+
+	assert.Equal(t, map[string]int{"0": 2, "1": 2, "2": 1}, perFolder)
+	require.Len(t, listFiles(t, dir), 5)
+	noTmpFiles(t, dir)
+}
+
+func TestSave_ReusesFreeSlotAfterDelete(t *testing.T) {
+	store, _ := openTestStore(t, storage.WithMaxFilesPerFolder(2))
+
+	a := mustSave(t, store, ".txt", "a")
+	b := mustSave(t, store, ".txt", "b")
+	require.Equal(t, "0", a.Folder)
+	require.Equal(t, "0", b.Folder)
+
+	require.NoError(t, store.Delete(a.Folder, a.ID, ".txt"))
+
+	c := mustSave(t, store, ".txt", "c")
+	assert.Equal(t, "0", c.Folder, "freed slot must be reused")
+	assert.Equal(t, "b", string(readFile(t, store, b, ".txt")), "other file damaged")
+	assert.Equal(t, "c", string(readFile(t, store, c, ".txt")))
+}
+
+func TestSave_ReopenLoadsExistingFolders(t *testing.T) {
+	dir := t.TempDir()
+
+	first, err := storage.Open(dir, storage.WithMaxFilesPerFolder(2))
+	require.NoError(t, err, "Open first")
+	for i := range 2 {
+		stored := mustSave(t, first, ".txt", fmt.Sprintf("first-%d", i))
+		require.Equal(t, "0", stored.Folder)
+	}
+	require.NoError(t, first.Close(), "Close first")
+
+	second, err := storage.Open(dir, storage.WithMaxFilesPerFolder(2))
+	require.NoError(t, err, "Open second")
+	defer second.Close()
+
+	stored := mustSave(t, second, ".txt", "third")
+	assert.Equal(t, "1", stored.Folder, "full folder must be detected after reopen")
+	assert.Equal(t, "third", string(readFile(t, second, stored, ".txt")))
 }
 
 // ---------- Open ----------
@@ -237,7 +297,7 @@ func TestUploadFile_AfterClose(t *testing.T) {
 func TestOpen_NotFound(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	_, err := store.Open(storage.NewID(), ".txt")
+	_, err := store.Open("0", storage.NewUID(), ".txt")
 	pe, ok := errors.AsType[*fs.PathError](err)
 	require.True(t, ok, "expected *fs.PathError, got %v", err)
 	assert.ErrorIs(t, pe.Err, fs.ErrNotExist)
@@ -246,19 +306,22 @@ func TestOpen_NotFound(t *testing.T) {
 func TestOpen_WrongExt(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	id := mustUpload(t, store, ".txt", "x")
-	_, err := store.Open(id, ".png")
+	stored := mustSave(t, store, ".txt", "x")
+	_, err := store.Open(stored.Folder, stored.ID, ".png")
 	require.ErrorIs(t, err, fs.ErrNotExist)
 }
 
 func TestOpen_InvalidArgs(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	_, err := store.Open(storage.ID{}, ".txt")
+	_, err := store.Open("0", "", ".txt")
 	assert.ErrorIs(t, err, storage.ErrInvalidID, "zero ID")
 
-	_, err = store.Open(storage.NewID(), "../x")
+	_, err = store.Open("0", storage.NewUID(), "../x")
 	assert.ErrorIs(t, err, storage.ErrBadExt, "bad ext")
+
+	_, err = store.Open("../0", storage.NewUID(), ".txt")
+	assert.ErrorIs(t, err, storage.ErrBadFolder, "bad folder")
 }
 
 func TestOpen_SymlinkEscapeBlocked(t *testing.T) {
@@ -267,94 +330,95 @@ func TestOpen_SymlinkEscapeBlocked(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "secret.txt")
 	require.NoError(t, os.WriteFile(outside, []byte("secret"), 0o644))
 
-	id := mustUpload(t, store, ".txt", "x")
-	p := diskPath(dir, id, ".txt")
+	stored := mustSave(t, store, ".txt", "x")
+	p := diskPath(dir, stored.Folder, stored.ID, ".txt")
 	require.NoError(t, os.Remove(p))
 	if err := os.Symlink(outside, p); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 
-	f, err := store.Open(id, ".txt")
+	f, err := store.Open(stored.Folder, stored.ID, ".txt")
 	if err == nil {
 		_ = f.Close()
 	}
 	require.Error(t, err, "Open must not follow a symlink out of the store root")
 }
 
-// ---------- DeleteFile ----------
+// ---------- Delete ----------
 
-func TestDeleteFile_RemovesFile(t *testing.T) {
+func TestDelete_RemovesFile(t *testing.T) {
 	store, dir := openTestStore(t)
 
-	id := mustUpload(t, store, ".txt", "x")
-	require.NoError(t, store.DeleteFile(id, ".txt"), "DeleteFile")
+	stored := mustSave(t, store, ".txt", "x")
+	require.NoError(t, store.Delete(stored.Folder, stored.ID, ".txt"), "Delete")
 
-	_, err := os.Stat(diskPath(dir, id, ".txt"))
+	_, err := os.Stat(diskPath(dir, stored.Folder, stored.ID, ".txt"))
 	assert.ErrorIs(t, err, fs.ErrNotExist, "file still on disk")
 
-	_, err = store.Open(id, ".txt")
+	_, err = store.Open(stored.Folder, stored.ID, ".txt")
 	assert.ErrorIs(t, err, fs.ErrNotExist, "Open after delete")
 }
 
-func TestDeleteFile_NotFound(t *testing.T) {
+func TestDelete_NotFound(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	require.ErrorIs(t, store.DeleteFile(storage.NewID(), ".txt"), fs.ErrNotExist)
+	require.ErrorIs(t, store.Delete("0", storage.NewUID(), ".txt"), fs.ErrNotExist)
 
-	id := mustUpload(t, store, ".txt", "x")
-	require.NoError(t, store.DeleteFile(id, ".txt"))
-	require.ErrorIs(t, store.DeleteFile(id, ".txt"), fs.ErrNotExist, "second delete")
+	stored := mustSave(t, store, ".txt", "x")
+	require.NoError(t, store.Delete(stored.Folder, stored.ID, ".txt"))
+	require.ErrorIs(t, store.Delete(stored.Folder, stored.ID, ".txt"), fs.ErrNotExist, "second delete")
 }
 
-func TestDeleteFile_InvalidArgs(t *testing.T) {
+func TestDelete_InvalidArgs(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	assert.ErrorIs(t, store.DeleteFile(storage.ID{}, ".txt"), storage.ErrInvalidID, "zero ID")
-	assert.ErrorIs(t, store.DeleteFile(storage.NewID(), "txt"), storage.ErrBadExt, "bad ext")
+	assert.ErrorIs(t, store.Delete("0", "", ".txt"), storage.ErrInvalidID, "zero ID")
+	assert.ErrorIs(t, store.Delete("0", storage.NewUID(), "txt"), storage.ErrBadExt, "bad ext")
+	assert.ErrorIs(t, store.Delete("bad", storage.NewUID(), ".txt"), storage.ErrBadFolder, "bad folder")
 }
 
-func TestDeleteFile_WrongExtKeepsFile(t *testing.T) {
+func TestDelete_WrongExtKeepsFile(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	id := mustUpload(t, store, ".txt", "keep me")
-	require.ErrorIs(t, store.DeleteFile(id, ".png"), fs.ErrNotExist)
-	require.Equal(t, "keep me", string(readFile(t, store, id, ".txt")), "file damaged")
+	stored := mustSave(t, store, ".txt", "keep me")
+	require.ErrorIs(t, store.Delete(stored.Folder, stored.ID, ".png"), fs.ErrNotExist)
+	require.Equal(t, "keep me", string(readFile(t, store, stored, ".txt")), "file damaged")
 }
 
-func TestDeleteFile_OtherFilesUntouched(t *testing.T) {
+func TestDelete_OtherFilesUntouched(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	a := mustUpload(t, store, ".txt", "a")
-	b := mustUpload(t, store, ".txt", "b")
-	require.NoError(t, store.DeleteFile(a, ".txt"))
+	a := mustSave(t, store, ".txt", "a")
+	b := mustSave(t, store, ".txt", "b")
+	require.NoError(t, store.Delete(a.Folder, a.ID, ".txt"))
 	require.Equal(t, "b", string(readFile(t, store, b, ".txt")), "other file damaged")
 }
 
-func TestDeleteFile_KeepsShardDir(t *testing.T) {
+func TestDelete_KeepsFolderDir(t *testing.T) {
 	store, dir := openTestStore(t)
 
-	id := mustUpload(t, store, ".txt", "x")
-	require.NoError(t, store.DeleteFile(id, ".txt"))
+	stored := mustSave(t, store, ".txt", "x")
+	require.NoError(t, store.Delete(stored.Folder, stored.ID, ".txt"))
 
-	fi, err := os.Stat(filepath.Dir(diskPath(dir, id, ".txt")))
-	require.NoError(t, err, "shard dir must remain")
+	fi, err := os.Stat(filepath.Dir(diskPath(dir, stored.Folder, stored.ID, ".txt")))
+	require.NoError(t, err, "folder must remain")
 	assert.True(t, fi.IsDir())
 }
 
-func TestDeleteFile_SymlinkNotFollowed(t *testing.T) {
+func TestDelete_SymlinkNotFollowed(t *testing.T) {
 	store, dir := openTestStore(t)
 
 	outside := filepath.Join(t.TempDir(), "secret.txt")
 	require.NoError(t, os.WriteFile(outside, []byte("secret"), 0o644))
 
-	id := mustUpload(t, store, ".txt", "x")
-	p := diskPath(dir, id, ".txt")
+	stored := mustSave(t, store, ".txt", "x")
+	p := diskPath(dir, stored.Folder, stored.ID, ".txt")
 	require.NoError(t, os.Remove(p))
 	if err := os.Symlink(outside, p); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 
-	require.NoError(t, store.DeleteFile(id, ".txt"), "DeleteFile")
+	require.NoError(t, store.Delete(stored.Folder, stored.ID, ".txt"), "Delete")
 
 	_, err := os.Lstat(p)
 	assert.ErrorIs(t, err, fs.ErrNotExist, "symlink must be removed")
@@ -405,8 +469,8 @@ func TestCleanTmp_RemovesAllOld(t *testing.T) {
 func TestCleanTmp_IgnoresNonTmp(t *testing.T) {
 	store, dir := openTestStore(t)
 
-	id := mustUpload(t, store, ".txt", "published")
-	touchOld(t, diskPath(dir, id, ".txt"))
+	stored := mustSave(t, store, ".txt", "published")
+	touchOld(t, diskPath(dir, stored.Folder, stored.ID, ".txt"))
 
 	keep := filepath.Join(dir, "keep.txt")
 	require.NoError(t, os.WriteFile(keep, []byte("x"), 0o644))
@@ -418,7 +482,7 @@ func TestCleanTmp_IgnoresNonTmp(t *testing.T) {
 
 	require.NoError(t, store.CleanTmp(time.Hour), "CleanTmp")
 
-	assert.Equal(t, "published", string(readFile(t, store, id, ".txt")), "published file damaged")
+	assert.Equal(t, "published", string(readFile(t, store, stored, ".txt")), "published file damaged")
 
 	_, err := os.Stat(keep)
 	assert.NoError(t, err, "non-tmp file removed")

@@ -1,20 +1,27 @@
 package server
 
 import (
-	"ark/shard/app/config"
-	"ark/shard/app/security"
+	"encoding/hex"
+	jsonv2 "encoding/json/v2"
 	"log/slog"
 
-	"github.com/bytedance/sonic"
+	"ark/shard/app/config"
+	"ark/shard/app/security"
+
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/cors"
 )
 
-func CreateFiberApp(config config.AppConfig) *fiber.App {
-	app := fiber.New(fiber.Config{
-		JSONEncoder: sonic.Marshal,
-		JSONDecoder: sonic.Unmarshal,
-	})
+// CreateFiberApp builds the Fiber application with middleware and routes.
+func CreateFiberApp(cfg config.AppConfig, files FileStore) *fiber.App {
+	fiberCfg := fiber.Config{
+		JSONEncoder: marshalJSON,
+		JSONDecoder: unmarshalJSON,
+	}
+	if cfg.MaxFileSize > 0 {
+		fiberCfg.BodyLimit = cfg.MaxFileSize
+	}
+	app := fiber.New(fiberCfg)
 
 	app.Use(cors.New(
 		cors.Config{
@@ -23,16 +30,25 @@ func CreateFiberApp(config config.AppConfig) *fiber.App {
 			AllowHeaders: []string{"Origin", "Content-Length", "Content-Type", "X-Signature", "Accept-Encoding", "X-Requested-With", "Authorization", "Cache-Control"},
 		}),
 	)
-
-	app.Use(xSignatureMiddleware(config.SecretKey))
 	app.Use(optionsMiddleware())
 
+	registerRoutes(app, NewHandler(files), cfg.SecretKey)
 	return app
+}
+
+func marshalJSON(v any) ([]byte, error) {
+	return jsonv2.Marshal(v)
+}
+
+func unmarshalJSON(data []byte, v any) error {
+	return jsonv2.Unmarshal(data, v)
 }
 
 // --- Middleware ---
 
+// xSignatureMiddleware verifies X-Signature: hex(HMAC-SHA256(secret, body)).
 func xSignatureMiddleware(secret string) fiber.Handler {
+	key := []byte(secret)
 	return func(ctx fiber.Ctx) error {
 		signature := ctx.Get("X-Signature")
 		if signature == "" {
@@ -40,15 +56,17 @@ func xSignatureMiddleware(secret string) fiber.Handler {
 			return fiber.NewError(fiber.StatusUnauthorized, "Missing signature")
 		}
 
-		ok, err := security.Verify(
-			[]byte(secret),
-			ctx.Body(),
-			[]byte(signature),
-		)
+		sig, err := hex.DecodeString(signature)
 		if err != nil {
-			return fiber.NewError(fiber.StatusInternalServerError, "Signature verification failed")
+			slog.Info("[Fiber] Invalid signature encoding")
+			return fiber.NewError(fiber.StatusUnauthorized, "Invalid signature")
 		}
 
+		ok, err := security.Verify(key, ctx.Body(), sig)
+		if err != nil {
+			slog.Error("[Fiber] Signature verification failed", "error", err)
+			return fiber.NewError(fiber.StatusInternalServerError, "Signature verification failed")
+		}
 		if !ok {
 			slog.Info("[Fiber] Invalid signature")
 			return fiber.NewError(fiber.StatusUnauthorized, "Invalid signature")

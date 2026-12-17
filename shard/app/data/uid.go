@@ -2,18 +2,22 @@ package storage
 
 import (
 	"crypto/rand"
-	"encoding/binary"
 	"errors"
 )
 
 const (
-	alphabet  = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-	hexDigits = "0123456789ABCDEF"
+	uidLen   = 12
+	alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 )
 
-var ErrInvalidID = errors.New("invalid id")
+var (
+	ErrInvalidID = errors.New("invalid id")
+	ErrBadExt    = errors.New("invalid file extension")
+	ErrBadFolder = errors.New("invalid storage folder")
+	ErrCollision = errors.New("too many uid collisions")
+)
 
-var validBase32 = func() [256]bool {
+var validUIDChar = func() [256]bool {
 	var t [256]bool
 	for i := range len(alphabet) {
 		t[alphabet[i]] = true
@@ -21,72 +25,40 @@ var validBase32 = func() [256]bool {
 	return t
 }()
 
-type ID struct {
-	dir  uint16
-	file [8]byte
+// UID is a short file identifier (12 Crockford base32 characters).
+// It is also used as the file name on disk.
+type UID string
+
+func NewUID() UID {
+	var raw [uidLen]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		panic("storage: crypto/rand failed: " + err.Error())
+	}
+	var out [uidLen]byte
+	for i, b := range raw {
+		out[i] = alphabet[b&31]
+	}
+	return UID(out[:])
 }
 
-func NewID() ID {
-	var b [10]byte
-	_,_ = rand.Read(b[:])
-
-	var id ID
-	id.dir = binary.BigEndian.Uint16(b[:2])
-	for i := range id.file {
-		id.file[i] = alphabet[b[2+i]&31]
-	}
-	return id
-}
-
-func ParseID(s string) (ID, error) {
-	if len(s) != 12 {
-		return ID{}, ErrInvalidID
-	}
-	var dir uint16
-	for i := range 4 {
-		c := s[i]
-		var v uint16
-		switch {
-		case c >= '0' && c <= '9':
-			v = uint16(c - '0')
-		case c >= 'A' && c <= 'F':
-			v = uint16(c - 'A' + 10)
-		default:
-			return ID{}, ErrInvalidID
-		}
-		dir = (dir << 4) | v
-	}
-
-	var id ID
-	id.dir = dir
-	for i := range id.file {
-		c := s[4+i]
-		if !validBase32[c] {
-			return ID{}, ErrInvalidID
-		}
-		id.file[i] = c
+func ParseUID(s string) (UID, error) {
+	id := UID(s)
+	if !id.Valid() {
+		return "", ErrInvalidID
 	}
 	return id, nil
 }
 
-func (id ID) Valid() bool {
-	for _, c := range id.file {
-		if !validBase32[c] {
+func (id UID) Valid() bool {
+	if len(id) != uidLen {
+		return false
+	}
+	for i := range uidLen {
+		if !validUIDChar[id[i]] {
 			return false
 		}
 	}
 	return true
 }
 
-func (id ID) String() string {
-	if !id.Valid() {
-		return ""
-	}
-	var b [12]byte
-	b[0] = hexDigits[id.dir>>12]
-	b[1] = hexDigits[(id.dir>>8)&0x0F]
-	b[2] = hexDigits[(id.dir>>4)&0x0F]
-	b[3] = hexDigits[id.dir&0x0F]
-	copy(b[4:], id.file[:])
-	return string(b[:])
-}
+func (id UID) String() string { return string(id) }

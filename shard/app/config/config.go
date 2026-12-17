@@ -1,13 +1,12 @@
 package config
 
 import (
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"log/slog"
 	"os"
 	"slices"
 	"strings"
-
-	"github.com/bytedance/sonic"
 )
 
 type AppConfig struct {
@@ -53,8 +52,8 @@ func ReadConfig(path string) (AppConfig, error) {
 		return AppConfig{}, errFile
 	}
 
-	if errSonic := sonic.Unmarshal(data, &config); errSonic != nil {
-		return AppConfig{}, errSonic
+	if errJSON := jsonv2.Unmarshal(data, &config); errJSON != nil {
+		return AppConfig{}, errJSON
 	}
 	if errValidate := validateConfig(&config); errValidate != nil {
 		return AppConfig{}, errValidate

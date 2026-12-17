@@ -6,93 +6,108 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jmoiron/sqlx"
 )
 
-// Таблица files создаётся миграциями (копия DDL для тестов — в testSchema в files_test.go).
-// CHECK-ограничения в схеме дублируют ParseID и validExt на уровне PostgreSQL.
+// The files table is created by migrations. The test DDL lives in testSchema in file_test.go.
+// CHECK constraints in the schema mirror the UID and ext validation in Go.
 
-// ErrNotFound возвращается, если метаданных файла нет в базе.
+// ErrNotFound is returned when file metadata is missing from the database.
 var ErrNotFound = errors.New("file not found")
 
-// File — метаданные файла. Сами байты лежат в Store по (ID, Ext).
+// File holds file metadata. The raw bytes live in Store under (Folder, ID, Ext).
 type File struct {
-	ID          ID
+	ID          UID
+	Folder      string // storage folder on disk (for example "0")
 	Ext         string
-	Name        string // исходное имя от клиента; в путях на диске не участвует
+	Name        string // original client filename; never used in disk paths
 	ContentType string
 	Size        int64
 	CreatedAt   time.Time
 }
 
 type metadata struct {
-	db *sql.DB
+	db *sqlx.DB
 }
 
-// insert сохраняет метаданные и записывает в f серверный created_at.
+// fileRow is the database projection of a files row.
+type fileRow struct {
+	ID          string    `db:"id"`
+	Folder      string    `db:"folder"`
+	Ext         string    `db:"ext"`
+	Name        string    `db:"name"`
+	ContentType string    `db:"content_type"`
+	Size        int64     `db:"size"`
+	CreatedAt   time.Time `db:"created_at"`
+}
+
+func (r fileRow) file() (File, error) {
+	id, err := ParseUID(r.ID)
+	if err != nil {
+		return File{}, fmt.Errorf("parse row id %q: %w", r.ID, err)
+	}
+	return File{
+		ID:          id,
+		Folder:      r.Folder,
+		Ext:         r.Ext,
+		Name:        r.Name,
+		ContentType: r.ContentType,
+		Size:        r.Size,
+		CreatedAt:   r.CreatedAt,
+	}, nil
+}
+
+// insert stores metadata and fills f.CreatedAt with the server-generated timestamp.
 func (m metadata) insert(ctx context.Context, f *File) error {
 	if !f.ID.Valid() {
 		return ErrInvalidID
 	}
 	const q = `
-		INSERT INTO files (id, ext, name, content_type, size)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO files (id, folder, ext, name, content_type, size)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING created_at`
 
-	err := m.db.QueryRowContext(ctx, q, f.ID.String(), f.Ext, f.Name, f.ContentType, f.Size).Scan(&f.CreatedAt)
-	if err != nil {
+	if err := m.db.GetContext(ctx, &f.CreatedAt, q,
+		f.ID.String(), f.Folder, f.Ext, f.Name, f.ContentType, f.Size); err != nil {
 		return fmt.Errorf("insert metadata %s: %w", f.ID, err)
 	}
 	return nil
 }
 
-func (m metadata) get(ctx context.Context, id ID) (File, error) {
+func (m metadata) get(ctx context.Context, id UID) (File, error) {
 	if !id.Valid() {
 		return File{}, ErrInvalidID
 	}
 	const q = `SELECT ` + fileColumns + ` FROM files WHERE id = $1`
 
-	f, err := scanFile(m.db.QueryRowContext(ctx, q, id.String()))
-	if err != nil {
-		return File{}, fmt.Errorf("get metadata %s: %w", id, err)
+	var row fileRow
+	if err := m.db.GetContext(ctx, &row, q, id.String()); err != nil {
+		return File{}, fmt.Errorf("get metadata %s: %w", id, notFound(err))
 	}
-	return f, nil
+	return row.file()
 }
 
-// delete удаляет строку и возвращает её: из Ext собирается путь к блобу.
-func (m metadata) delete(ctx context.Context, id ID) (File, error) {
+// delete removes the row and returns it: Folder/ID/Ext are used to locate the blob.
+func (m metadata) delete(ctx context.Context, id UID) (File, error) {
 	if !id.Valid() {
 		return File{}, ErrInvalidID
 	}
 	const q = `DELETE FROM files WHERE id = $1 RETURNING ` + fileColumns
 
-	f, err := scanFile(m.db.QueryRowContext(ctx, q, id.String()))
-	if err != nil {
-		return File{}, fmt.Errorf("delete metadata %s: %w", id, err)
+	var row fileRow
+	if err := m.db.GetContext(ctx, &row, q, id.String()); err != nil {
+		return File{}, fmt.Errorf("delete metadata %s: %w", id, notFound(err))
 	}
-	return f, nil
+	return row.file()
 }
 
-// fileColumns задаёт список и порядок колонок для SELECT и RETURNING.
-// Порядок полей должен строго совпадать с аргументами row.Scan в scanFile.
-const fileColumns = `id, ext, name, content_type, size, created_at`
+// fileColumns defines the column list and order for SELECT and RETURNING.
+const fileColumns = `id, folder, ext, name, content_type, size, created_at`
 
-func scanFile(row *sql.Row) (File, error) {
-	var (
-		rawID string
-		f     File
-	)
-	err := row.Scan(&rawID, &f.Ext, &f.Name, &f.ContentType, &f.Size, &f.CreatedAt)
+func notFound(err error) error {
 	if errors.Is(err, sql.ErrNoRows) {
-		return File{}, ErrNotFound
+		return ErrNotFound
 	}
-	if err != nil {
-		return File{}, err
-	}
-
-	id, err := ParseID(rawID)
-	if err != nil {
-		return File{}, fmt.Errorf("parse row id %q: %w", rawID, err)
-	}
-	f.ID = id
-	return f, nil
+	return err
 }
