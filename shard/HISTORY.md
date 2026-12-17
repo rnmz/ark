@@ -93,6 +93,23 @@ applied. All entries and project documentation are in English.
 - **Compatibility note:** existing IDs and rows with 12-character IDs are not compatible
   with the new schema; regenerate/recreate the `files` table for this early project.
 
+### Docker container and compose stack
+
+- Added a multi-stage `Dockerfile`: `golang:1.27-alpine` builder producing a static
+  stripped binary, and `gcr.io/distroless/static-debian12:nonroot` runtime with no shell,
+  non-root UID/GID `65532`, read-only-friendly layout, and `/app/storage` + `/app/logs`.
+- Added `-healthcheck` flag to the binary: reads the config, calls `GET /ping` on
+  `127.0.0.1:<port>`, and validates `200 {"status":"ok"}`. Used by Docker/Compose
+  healthchecks; covered by `TestCheckHealth`.
+- Added `docker-compose.yml` with `postgres:17-alpine` (healthcheck, persistent volume,
+  initial migration mounted in `/docker-entrypoint-initdb.d`) and `shard` (depends on
+  healthy DB, `read_only`, `tmpfs /tmp`, `cap_drop: ALL`, `no-new-privileges`, `init: true`,
+  log rotation, volumes for storage/logs).
+- Added `docker/config.docker.json`, `.dockerignore`, and Docker instructions in
+  `AGENTS.md`/`ARCH.md`.
+- Note: Docker is not installed in the development environment, so the image build was not
+  executed locally; Go build/vet/tests pass.
+
 ### Stronger request signing
 
 - Replaced body-only HMAC signing with canonical request signing:

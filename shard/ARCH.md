@@ -250,6 +250,29 @@ CREATE TABLE files (
 - `Download` streams the file with `SendStream`; fasthttp closes the `*os.File` after the
   stream is consumed.
 
+## Docker (`Dockerfile`, `docker-compose.yml`)
+
+- **Build stage:** `golang:1.27-alpine`, downloads modules from `go.mod`/`go.sum`, then
+  builds a static binary with `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, and
+  `-ldflags="-s -w -buildid="`.
+- **Runtime stage:** `gcr.io/distroless/static-debian12:nonroot`, working directory
+  `/app`, binary at `/app/shard`, writable `/app/storage` and `/app/logs` directories owned
+  by UID/GID `65532`, no shell and no package manager.
+- **Entrypoint:** `/app/shard -config /app/config.json`; default port `9090`.
+- **Healthcheck:** `/app/shard -healthcheck -config /app/config.json` reads the config,
+  requests `GET http://127.0.0.1:<port>/ping`, and verifies `200 {"status":"ok"}`.
+- **Compose stack:** `postgres:17-alpine` (internal network only, `pg_isready` healthcheck,
+  `postgres-data` volume, `migrations/0001_create_files.sql` mounted into
+  `/docker-entrypoint-initdb.d/`) and `shard` (depends on healthy PostgreSQL, host port
+  `${SHARD_PORT:-9090}`, `read_only` root filesystem, `tmpfs` `/tmp`, `cap_drop: ALL`,
+  `no-new-privileges`, `init: true`, JSON log rotation).
+- **Volumes:** `shard-storage` → `/app/storage`, `shard-logs` → `/app/logs`, and
+  `docker/config.docker.json` mounted read-only at `/app/config.json`.
+- **Production notes:** change `secret_key` and PostgreSQL credentials in both
+  `docker/config.docker.json` and `docker-compose.yml`, terminate TLS in front of the
+  container, and back up the storage and PostgreSQL volumes. The init SQL runs only when
+  the PostgreSQL volume is first created; apply later migrations explicitly.
+
 ## TypeSpec API documentation (`typespec/`)
 
 - `typespec/main.tsp` — service metadata, local server URL, and operations for

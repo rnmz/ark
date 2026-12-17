@@ -1,0 +1,59 @@
+name: ark-shard
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: shard
+      POSTGRES_USER: shard
+      POSTGRES_PASSWORD: shard
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./migrations/0001_create_files.sql:/docker-entrypoint-initdb.d/0001_create_files.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shard -d shard"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  shard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ark-shard:local
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${SHARD_PORT:-9090}:9090"
+    volumes:
+      - ./docker/config.docker.json:/app/config.json:ro
+      - shard-storage:/app/storage
+      - shard-logs:/app/logs
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "/app/shard", "-healthcheck", "-config", "/app/config.json"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  postgres-data:
+  shard-storage:
+  shard-logs:

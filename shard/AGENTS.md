@@ -41,6 +41,14 @@ npm install
 npm run compile
 ```
 
+Run the full stack with Docker Compose (requires Docker):
+
+```bash
+docker compose up --build
+```
+
+The shard listens on `http://localhost:9090` (override host port with `SHARD_PORT`).
+
 ## Repository layout
 
 - `main.go` — process wiring: config, logger, PostgreSQL (`sqlx`), disk store, Fiber app.
@@ -55,6 +63,10 @@ npm run compile
 - `app/service/` — server info helpers.
 - `migrations/` — SQL schema files.
 - `typespec/` — TypeSpec API documentation and OpenAPI emitter config.
+- `Dockerfile` — multi-stage static build + distroless non-root runtime image.
+- `docker-compose.yml` — local stack: shard + PostgreSQL with healthchecks and volumes.
+- `docker/config.docker.json` — container config (PostgreSQL host `postgres:5432`).
+- `.dockerignore` — build-context exclusions.
 - `ARCH.md` — architecture and design details.
 - `HISTORY.md` — chronological log of all project changes and update workflow.
 
@@ -123,5 +135,6 @@ npm run compile
 - `go vet ./...`
 - `go test ./...`
 - `cd typespec && npm run compile` when the HTTP API or models change.
+- `docker compose up --build` when Docker changes are made (if Docker is available).
 - Update `ARCH.md` / `AGENTS.md` when behavior or contracts change.
 - Append an entry to `HISTORY.md` describing the change.

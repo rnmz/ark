@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	jsonv2 "encoding/json/v2"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"time"
@@ -18,17 +21,26 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
+	configPath := flag.String("config", "config.json", "path to config file")
+	healthcheck := flag.Bool("healthcheck", false, "check GET /ping on the local server and exit")
+	flag.Parse()
+
+	if *healthcheck {
+		if err := runHealthcheck(*configPath); err != nil {
+			fmt.Fprintln(os.Stderr, "healthcheck failed:", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if err := run(*configPath); err != nil {
 		slog.Error("server exited with error", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	configPath := flag.String("config", "config.json", "path to config file")
-	flag.Parse()
-
-	cfg, err := config.ReadConfig(*configPath)
+func run(configPath string) error {
+	cfg, err := config.ReadConfig(configPath)
 	if err != nil {
 		return err
 	}
@@ -63,6 +75,42 @@ func run() error {
 	slog.Info("starting server", "addr", addr, "storage", cfg.Path)
 	if err := app.Listen(addr); err != nil {
 		return fmt.Errorf("listen: %w", err)
+	}
+	return nil
+}
+
+func runHealthcheck(configPath string) error {
+	cfg, err := config.ReadConfig(configPath)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	return checkHealth(client, fmt.Sprintf("http://127.0.0.1:%d/ping", cfg.Port))
+}
+
+func checkHealth(client *http.Client, url string) error {
+	resp, err := client.Get(url)
+	if err != nil {
+		return fmt.Errorf("healthcheck request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("healthcheck status: %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	if err != nil {
+		return fmt.Errorf("read healthcheck response: %w", err)
+	}
+	var ping struct {
+		Status string `json:"status"`
+	}
+	if err := jsonv2.Unmarshal(body, &ping); err != nil {
+		return fmt.Errorf("decode healthcheck response: %w", err)
+	}
+	if ping.Status != "ok" {
+		return fmt.Errorf("healthcheck status field = %q, want ok", ping.Status)
 	}
 	return nil
 }
