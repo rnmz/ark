@@ -33,20 +33,30 @@ PostgreSQL-backed data tests are skipped unless `TEST_DATABASE_URL` is set:
 TEST_DATABASE_URL="postgres://user:pass@localhost:5432/shard?sslmode=disable" go test ./app/data/...
 ```
 
+Validate TypeSpec API documentation (Node.js/npm required):
+
+```bash
+cd typespec
+npm install
+npm run compile
+```
+
 ## Repository layout
 
 - `main.go` — process wiring: config, logger, PostgreSQL (`sqlx`), disk store, Fiber app.
 - `app/config/` — config loading/validation and file logger setup.
 - `app/data/` — storage layer:
-  - `uid.go` — 12-character Crockford base32 UID.
-  - `storage.go` — filesystem store with folder sharding (`0`, `1`, ...).
+  - `uid.go` — 16-character Crockford base32 UID (80 bits).
+  - `storage.go` — filesystem store with a two-level folder hierarchy.
   - `metadata.go` — PostgreSQL metadata access via `sqlx` with contexts.
   - `file.go` — `Files` facade used by the HTTP layer.
 - `app/security/` — HMAC-SHA256 signing/verification.
 - `app/server/` — Fiber v3 HTTP layer (app setup, middleware, routes, handlers).
 - `app/service/` — server info helpers.
 - `migrations/` — SQL schema files.
+- `typespec/` — TypeSpec API documentation and OpenAPI emitter config.
 - `ARCH.md` — architecture and design details.
+- `HISTORY.md` — chronological log of all project changes and update workflow.
 
 ## Conventions and hard requirements
 
@@ -60,31 +70,51 @@ TEST_DATABASE_URL="postgres://user:pass@localhost:5432/shard?sslmode=disable" go
 4. **No compression.** Uploaded files are already compressed. Never gzip/deflate file
    bodies or enable compression middleware for file responses.
 5. **Storage layout invariants:**
-   - Folders are numeric strings: `0`, `1`, `2`, ...
-   - A folder holds at most `2^16` (`MaxFilesPerFolder`) files. When it is full, a new
-     folder is created.
+   - Layout is `<root>/<folder1>/<folder2>/<uid><ext>`; folder nesting depth is exactly 2.
+   - Folder names are canonical decimal strings `0..65535` (`MaxFolders = 2^16`).
+   - The root holds at most `2^16` top-level folders (`folder1`); each `folder1` holds at
+     most `2^16` subfolders (`folder2`) and no files directly.
+   - Each leaf `folder2` holds at most `2^16` (`MaxFilesPerFolder`) files and cannot
+     contain subfolders.
+   - Folders are filled sequentially: leaf folders of the first top folder, then new
+     subfolders, then new top folders. If all `2^48` file slots are full, `Save` returns
+     `ErrNoSpace` (HTTP `507`).
    - Disk file name is `<uid><ext>`; the original client filename is stored only in the
      database and never used in disk paths.
-   - Metadata stores where the file lives (`folder`), its `ext`, `size`, original `name`,
-     and `content_type`.
+   - UIDs are 16 Crockford base32 characters (80 bits of `crypto/rand` entropy), so the
+     birthday-paradox collision probability is negligible for shard-scale storage.
+   - Metadata stores where the file lives (`folder` as `"folder1/folder2"`), its `ext`,
+     `size`, original `name`, and `content_type`.
    - Writes go to a temporary file in the store root, then are published with a hard link
      so a partial file is never visible. If the DB insert fails, the blob is deleted.
+   - Collision handling is two-level: `fs.ErrExist` retries a new UID in the folder, and a
+     PostgreSQL unique violation (`23505`) returns `ErrDuplicateID`, causing `Store.save`
+     to unlink the published blob and retry with a new UID without re-reading the stream.
 6. **Tests:** every source file has tests. Each method/endpoint should have at least three
    cases: two error cases (expected errors) and one success case. Add table-driven tests
    in the same style as the existing ones.
 7. **API shape:** keep the three endpoints exactly as described above. Do not change the
    `GET /ping` response body.
-8. **Auth:** `X-Signature` is `hex(HMAC-SHA256(secret_key, request_body))` and is required
-   for `/file` routes. `/ping` is public.
+8. **Auth:** `/file` routes require `X-Signature`, `X-Timestamp`, and `X-Nonce`.
+   `X-Signature = hex(HMAC-SHA256(secret_key, canonical_request))`, where
+   `canonical_request` is `METHOD`, `REQUEST_TARGET`, `X-Timestamp`, `X-Nonce`, and
+   `hex(SHA256(body))` joined by newline characters. Timestamps must be within ±5 minutes;
+   replayed nonces are rejected by an in-memory cache. `/ping` is public.
 9. **Do not break the data layer contract** (`Files.Upload`, `Files.Open`, `Files.Stat`,
    `Files.Delete`, `Store.Save/Open/Delete/CleanTmp`).
+10. **Maintain history:** append every change to `HISTORY.md` (in English) with the date,
+    what changed, why, and any migration/compatibility notes. Update `AGENTS.md` and
+    `ARCH.md` whenever contracts, layout, or conventions change.
+11. **Keep TypeSpec in sync:** when an endpoint, status code, header, or model changes,
+    update `typespec/*.tsp` and run `npm run compile` inside `typespec/`.
 
 ## Error mapping
 
 - Invalid UID, extension, folder, or malformed request → `400 Bad Request`.
 - Missing metadata or missing blob → `404 Not Found`.
+- Missing/invalid signature headers, expired timestamp, or replayed nonce → `401 Unauthorized`.
+- Storage capacity exhausted → `507 Insufficient Storage`.
 - Unexpected database/filesystem failures → `500 Internal Server Error`.
-- Missing/invalid `X-Signature` → `401 Unauthorized`.
 
 ## Before finishing a change
 
@@ -92,4 +122,6 @@ TEST_DATABASE_URL="postgres://user:pass@localhost:5432/shard?sslmode=disable" go
 - `go build ./...`
 - `go vet ./...`
 - `go test ./...`
+- `cd typespec && npm run compile` when the HTTP API or models change.
 - Update `ARCH.md` / `AGENTS.md` when behavior or contracts change.
+- Append an entry to `HISTORY.md` describing the change.

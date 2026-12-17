@@ -32,23 +32,19 @@ type UploadParams struct {
 
 // Upload stores the file on disk under a new short UID and writes its metadata to the database.
 func (f *Files) Upload(ctx context.Context, p UploadParams, r io.Reader) (File, error) {
-	stored, err := f.store.Save(p.Ext, r)
-	if err != nil {
-		return File{}, err
-	}
-
-	file := File{
-		ID:          stored.ID,
-		Folder:      stored.Folder,
-		Ext:         p.Ext,
-		Name:        p.Name,
-		ContentType: p.ContentType,
-		Size:        stored.Size,
-	}
-	if err = f.meta.insert(ctx, &file); err != nil {
-		if delErr := f.store.Delete(stored.Folder, stored.ID, p.Ext); delErr != nil {
-			err = errors.Join(err, fmt.Errorf("rollback blob %s: %w", stored.ID, delErr))
+	var file File
+	_, err := f.store.save(p.Ext, r, func(stored Stored) error {
+		file = File{
+			ID:          stored.ID,
+			Folder:      stored.Folder,
+			Ext:         p.Ext,
+			Name:        p.Name,
+			ContentType: p.ContentType,
+			Size:        stored.Size,
 		}
+		return f.meta.insert(ctx, &file)
+	})
+	if err != nil {
 		return File{}, err
 	}
 	return file, nil

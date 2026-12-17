@@ -117,7 +117,7 @@ func TestHandler_Upload(t *testing.T) {
 				}
 				return storage.File{
 					ID:          uid,
-					Folder:      "0",
+					Folder:      "0/0",
 					Ext:         p.Ext,
 					Name:        p.Name,
 					ContentType: p.ContentType,
@@ -308,6 +308,7 @@ func TestMapServiceError(t *testing.T) {
 		{"bad ext", storage.ErrBadExt, fiber.StatusBadRequest},
 		{"not found", storage.ErrNotFound, fiber.StatusNotFound},
 		{"blob missing", fs.ErrNotExist, fiber.StatusNotFound},
+		{"storage full", storage.ErrNoSpace, fiber.StatusInsufficientStorage},
 		{"internal", errors.New("boom"), fiber.StatusInternalServerError},
 	}
 

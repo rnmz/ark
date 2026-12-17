@@ -6,15 +6,19 @@ import (
 )
 
 const (
-	uidLen   = 12
+	// uidLen gives 80 bits of entropy (32^16), which keeps birthday collisions
+	// negligible for shard-scale file counts.
+	uidLen   = 16
 	alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 )
 
 var (
-	ErrInvalidID = errors.New("invalid id")
-	ErrBadExt    = errors.New("invalid file extension")
-	ErrBadFolder = errors.New("invalid storage folder")
-	ErrCollision = errors.New("too many uid collisions")
+	ErrInvalidID   = errors.New("invalid id")
+	ErrBadExt      = errors.New("invalid file extension")
+	ErrBadFolder   = errors.New("invalid storage folder")
+	ErrCollision   = errors.New("too many uid collisions")
+	ErrDuplicateID = errors.New("duplicate file id")
+	ErrNoSpace     = errors.New("storage is full")
 )
 
 var validUIDChar = func() [256]bool {
@@ -25,7 +29,7 @@ var validUIDChar = func() [256]bool {
 	return t
 }()
 
-// UID is a short file identifier (12 Crockford base32 characters).
+// UID is a short file identifier (16 Crockford base32 characters, 80 bits).
 // It is also used as the file name on disk.
 type UID string
 

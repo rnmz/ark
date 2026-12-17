@@ -82,14 +82,14 @@ func readFile(t *testing.T, s *storage.Store, stored storage.Stored, ext string)
 }
 
 func diskPath(dir, folder string, id storage.UID, ext string) string {
-	return filepath.Join(dir, folder, id.String()+ext)
+	return filepath.Join(dir, filepath.FromSlash(folder), id.String()+ext)
 }
 
 // ---------- Save ----------
 
 var (
-	layoutTxt   = regexp.MustCompile(`^0/[0-9A-HJKMNP-TV-Z]{12}\.txt$`)
-	layoutNoExt = regexp.MustCompile(`^0/[0-9A-HJKMNP-TV-Z]{12}$`)
+	layoutTxt   = regexp.MustCompile(`^0/0/[0-9A-HJKMNP-TV-Z]{16}\.txt$`)
+	layoutNoExt = regexp.MustCompile(`^0/0/[0-9A-HJKMNP-TV-Z]{16}$`)
 )
 
 func TestSave_RoundTripAndLayout(t *testing.T) {
@@ -98,7 +98,7 @@ func TestSave_RoundTripAndLayout(t *testing.T) {
 	const payload = "hello go 1.27"
 	stored := mustSave(t, store, ".txt", payload)
 
-	require.Equal(t, "0", stored.Folder)
+	require.Equal(t, "0/0", stored.Folder)
 	require.Equal(t, int64(len(payload)), stored.Size)
 	require.Equal(t, payload, string(readFile(t, store, stored, ".txt")))
 
@@ -235,13 +235,14 @@ func TestSave_AfterClose(t *testing.T) {
 	require.Error(t, err, "Save on closed store must return an error")
 }
 
-func TestMaxFilesPerFolderDefault(t *testing.T) {
+func TestFolderLimitsDefault(t *testing.T) {
 	assert.Equal(t, 1<<16, storage.MaxFilesPerFolder)
+	assert.Equal(t, 1<<16, storage.MaxFolders)
 }
 
 // ---------- Folder rollover ----------
 
-func TestSave_FolderRollover(t *testing.T) {
+func TestSave_SubfolderRollover(t *testing.T) {
 	store, dir := openTestStore(t, storage.WithMaxFilesPerFolder(2))
 
 	perFolder := map[string]int{}
@@ -251,9 +252,40 @@ func TestSave_FolderRollover(t *testing.T) {
 		require.Equal(t, fmt.Sprintf("payload-%d", i), string(readFile(t, store, stored, ".txt")))
 	}
 
-	assert.Equal(t, map[string]int{"0": 2, "1": 2, "2": 1}, perFolder)
+	assert.Equal(t, map[string]int{"0/0": 2, "0/1": 2, "0/2": 1}, perFolder)
 	require.Len(t, listFiles(t, dir), 5)
 	noTmpFiles(t, dir)
+}
+
+func TestSave_TopFolderRollover(t *testing.T) {
+	store, dir := openTestStore(t,
+		storage.WithMaxFilesPerFolder(2),
+		storage.WithMaxFolders(2),
+	)
+
+	perFolder := map[string]int{}
+	for i := range 5 {
+		stored := mustSave(t, store, ".txt", fmt.Sprintf("payload-%d", i))
+		perFolder[stored.Folder]++
+	}
+
+	assert.Equal(t, map[string]int{"0/0": 2, "0/1": 2, "1/0": 1}, perFolder)
+	require.Len(t, listFiles(t, dir), 5)
+	noTmpFiles(t, dir)
+}
+
+func TestSave_NoSpace(t *testing.T) {
+	store, dir := openTestStore(t,
+		storage.WithMaxFilesPerFolder(1),
+		storage.WithMaxFolders(1),
+	)
+
+	stored := mustSave(t, store, ".txt", "only")
+	require.Equal(t, "0/0", stored.Folder)
+
+	_, err := store.Save(".txt", strings.NewReader("overflow"))
+	require.ErrorIs(t, err, storage.ErrNoSpace)
+	require.Len(t, listFiles(t, dir), 1, "failed save must not leave files")
 }
 
 func TestSave_ReusesFreeSlotAfterDelete(t *testing.T) {
@@ -261,35 +293,40 @@ func TestSave_ReusesFreeSlotAfterDelete(t *testing.T) {
 
 	a := mustSave(t, store, ".txt", "a")
 	b := mustSave(t, store, ".txt", "b")
-	require.Equal(t, "0", a.Folder)
-	require.Equal(t, "0", b.Folder)
+	require.Equal(t, "0/0", a.Folder)
+	require.Equal(t, "0/0", b.Folder)
 
 	require.NoError(t, store.Delete(a.Folder, a.ID, ".txt"))
 
 	c := mustSave(t, store, ".txt", "c")
-	assert.Equal(t, "0", c.Folder, "freed slot must be reused")
+	assert.Equal(t, "0/0", c.Folder, "freed slot must be reused")
 	assert.Equal(t, "b", string(readFile(t, store, b, ".txt")), "other file damaged")
 	assert.Equal(t, "c", string(readFile(t, store, c, ".txt")))
 }
 
 func TestSave_ReopenLoadsExistingFolders(t *testing.T) {
 	dir := t.TempDir()
+	opts := []storage.Option{
+		storage.WithMaxFilesPerFolder(2),
+		storage.WithMaxFolders(2),
+	}
 
-	first, err := storage.Open(dir, storage.WithMaxFilesPerFolder(2))
+	first, err := storage.Open(dir, opts...)
 	require.NoError(t, err, "Open first")
-	for i := range 2 {
+	want := []string{"0/0", "0/0", "0/1", "0/1"}
+	for i, wantFolder := range want {
 		stored := mustSave(t, first, ".txt", fmt.Sprintf("first-%d", i))
-		require.Equal(t, "0", stored.Folder)
+		require.Equal(t, wantFolder, stored.Folder)
 	}
 	require.NoError(t, first.Close(), "Close first")
 
-	second, err := storage.Open(dir, storage.WithMaxFilesPerFolder(2))
+	second, err := storage.Open(dir, opts...)
 	require.NoError(t, err, "Open second")
 	defer second.Close()
 
-	stored := mustSave(t, second, ".txt", "third")
-	assert.Equal(t, "1", stored.Folder, "full folder must be detected after reopen")
-	assert.Equal(t, "third", string(readFile(t, second, stored, ".txt")))
+	stored := mustSave(t, second, ".txt", "fifth")
+	assert.Equal(t, "1/0", stored.Folder, "full folders must be detected after reopen")
+	assert.Equal(t, "fifth", string(readFile(t, second, stored, ".txt")))
 }
 
 // ---------- Open ----------
@@ -297,7 +334,7 @@ func TestSave_ReopenLoadsExistingFolders(t *testing.T) {
 func TestOpen_NotFound(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	_, err := store.Open("0", storage.NewUID(), ".txt")
+	_, err := store.Open("0/0", storage.NewUID(), ".txt")
 	pe, ok := errors.AsType[*fs.PathError](err)
 	require.True(t, ok, "expected *fs.PathError, got %v", err)
 	assert.ErrorIs(t, pe.Err, fs.ErrNotExist)
@@ -314,14 +351,20 @@ func TestOpen_WrongExt(t *testing.T) {
 func TestOpen_InvalidArgs(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	_, err := store.Open("0", "", ".txt")
+	_, err := store.Open("0/0", "", ".txt")
 	assert.ErrorIs(t, err, storage.ErrInvalidID, "zero ID")
 
-	_, err = store.Open("0", storage.NewUID(), "../x")
+	_, err = store.Open("0/0", storage.NewUID(), "../x")
 	assert.ErrorIs(t, err, storage.ErrBadExt, "bad ext")
 
 	_, err = store.Open("../0", storage.NewUID(), ".txt")
 	assert.ErrorIs(t, err, storage.ErrBadFolder, "bad folder")
+
+	_, err = store.Open("0", storage.NewUID(), ".txt")
+	assert.ErrorIs(t, err, storage.ErrBadFolder, "single-level folder")
+
+	_, err = store.Open("0/0/0", storage.NewUID(), ".txt")
+	assert.ErrorIs(t, err, storage.ErrBadFolder, "too deep folder")
 }
 
 func TestOpen_SymlinkEscapeBlocked(t *testing.T) {
@@ -362,7 +405,7 @@ func TestDelete_RemovesFile(t *testing.T) {
 func TestDelete_NotFound(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	require.ErrorIs(t, store.Delete("0", storage.NewUID(), ".txt"), fs.ErrNotExist)
+	require.ErrorIs(t, store.Delete("0/0", storage.NewUID(), ".txt"), fs.ErrNotExist)
 
 	stored := mustSave(t, store, ".txt", "x")
 	require.NoError(t, store.Delete(stored.Folder, stored.ID, ".txt"))
@@ -372,8 +415,8 @@ func TestDelete_NotFound(t *testing.T) {
 func TestDelete_InvalidArgs(t *testing.T) {
 	store, _ := openTestStore(t)
 
-	assert.ErrorIs(t, store.Delete("0", "", ".txt"), storage.ErrInvalidID, "zero ID")
-	assert.ErrorIs(t, store.Delete("0", storage.NewUID(), "txt"), storage.ErrBadExt, "bad ext")
+	assert.ErrorIs(t, store.Delete("0/0", "", ".txt"), storage.ErrInvalidID, "zero ID")
+	assert.ErrorIs(t, store.Delete("0/0", storage.NewUID(), "txt"), storage.ErrBadExt, "bad ext")
 	assert.ErrorIs(t, store.Delete("bad", storage.NewUID(), ".txt"), storage.ErrBadFolder, "bad folder")
 }
 

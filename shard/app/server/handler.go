@@ -137,6 +137,8 @@ func mapServiceError(err error) error {
 		return fiber.NewError(fiber.StatusBadRequest, err.Error())
 	case errors.Is(err, storage.ErrNotFound), errors.Is(err, fs.ErrNotExist):
 		return fiber.NewError(fiber.StatusNotFound, "file not found")
+	case errors.Is(err, storage.ErrNoSpace):
+		return fiber.NewError(fiber.StatusInsufficientStorage, "storage is full")
 	default:
 		slog.Error("[Fiber] file operation failed", "error", err)
 		return fiber.NewError(fiber.StatusInternalServerError, "internal server error")

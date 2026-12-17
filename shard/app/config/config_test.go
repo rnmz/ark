@@ -227,3 +227,20 @@ func TestValidateConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestExampleConfigIsValid(t *testing.T) {
+	path := filepath.Join("..", "..", "config.json.example")
+	cfg, err := ReadConfig(path)
+	if err != nil {
+		t.Fatalf("ReadConfig(%s): %v", path, err)
+	}
+	if cfg.Port != 9090 {
+		t.Fatalf("Port = %d, want 9090", cfg.Port)
+	}
+	if cfg.Path == "" || cfg.SecretKey == "" || cfg.DB.DB == "" {
+		t.Fatalf("example config has empty required fields: %+v", cfg)
+	}
+	if len(cfg.AllowedFileTypes) == 0 {
+		t.Fatal("AllowedFileTypes is empty")
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 )
 
 // The files table is created by migrations. The test DDL lives in testSchema in file_test.go.
@@ -19,7 +20,7 @@ var ErrNotFound = errors.New("file not found")
 // File holds file metadata. The raw bytes live in Store under (Folder, ID, Ext).
 type File struct {
 	ID          UID
-	Folder      string // storage folder on disk (for example "0")
+	Folder      string // relative leaf folder on disk (for example "0/0")
 	Ext         string
 	Name        string // original client filename; never used in disk paths
 	ContentType string
@@ -70,9 +71,18 @@ func (m metadata) insert(ctx context.Context, f *File) error {
 
 	if err := m.db.GetContext(ctx, &f.CreatedAt, q,
 		f.ID.String(), f.Folder, f.Ext, f.Name, f.ContentType, f.Size); err != nil {
+		if isUniqueViolation(err) {
+			return fmt.Errorf("%w: insert metadata %s: %v", ErrDuplicateID, f.ID, err)
+		}
 		return fmt.Errorf("insert metadata %s: %w", f.ID, err)
 	}
 	return nil
+}
+
+// isUniqueViolation reports whether err is a PostgreSQL unique_violation (23505).
+func isUniqueViolation(err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == "23505"
 }
 
 func (m metadata) get(ctx context.Context, id UID) (File, error) {

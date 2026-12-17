@@ -21,8 +21,8 @@ import (
 
 const testSchema = `
 CREATE TABLE files (
-    id           text        PRIMARY KEY CHECK (id ~ '^[0-9A-HJKMNP-TV-Z]{12}$'),
-    folder       text        NOT NULL CHECK (folder ~ '^[0-9]+$'),
+    id           text        PRIMARY KEY CHECK (id ~ '^[0-9A-HJKMNP-TV-Z]{16}$'),
+    folder       text        NOT NULL CHECK (folder ~ '^[0-9]{1,5}/[0-9]{1,5}$'),
     ext          text        NOT NULL CHECK (ext ~ '^(\.[a-z0-9]{1,8})?$'),
     name         text        NOT NULL,
     content_type text        NOT NULL,
@@ -168,14 +168,14 @@ func TestFiles_Lifecycle(t *testing.T) {
 	if uploaded.Size != int64(len(payload)) {
 		t.Fatalf("Size = %d, want %d", uploaded.Size, len(payload))
 	}
-	if uploaded.Folder != "0" {
-		t.Fatalf("Folder = %q, want %q", uploaded.Folder, "0")
+	if uploaded.Folder != "0/0" {
+		t.Fatalf("Folder = %q, want %q", uploaded.Folder, "0/0")
 	}
 	if uploaded.CreatedAt.IsZero() {
 		t.Fatal("CreatedAt is zero")
 	}
 
-	diskFile := filepath.Join(dir, uploaded.Folder, uploaded.ID.String()+uploaded.Ext)
+	diskFile := filepath.Join(dir, filepath.FromSlash(uploaded.Folder), uploaded.ID.String()+uploaded.Ext)
 	if _, err = os.Stat(diskFile); err != nil {
 		t.Fatalf("blob not stored at %s: %v", diskFile, err)
 	}

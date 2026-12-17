@@ -37,9 +37,9 @@ func TestParseUID(t *testing.T) {
 		want    UID
 		wantErr bool
 	}{
-		{"success", "0123456789AB", UID("0123456789AB"), false},
+		{"success", "0123456789ABCDEF", UID("0123456789ABCDEF"), false},
 		{"short", "ABC", "", true},
-		{"invalid character", "0123456789AI", "", true},
+		{"invalid character", "0123456789ABCDEI", "", true},
 	}
 
 	for _, tt := range tests {
@@ -67,9 +67,9 @@ func TestUID_Valid(t *testing.T) {
 		id   UID
 		want bool
 	}{
-		{"valid", UID("0123456789AB"), true},
+		{"valid", UID("0123456789ABCDEF"), true},
 		{"empty", UID(""), false},
-		{"lowercase", UID("0123456789ab"), false},
+		{"lowercase", UID("0123456789abcdef"), false},
 	}
 
 	for _, tt := range tests {
@@ -87,7 +87,7 @@ func TestUID_String(t *testing.T) {
 		id   UID
 		want string
 	}{
-		{"valid", UID("0123456789AB"), "0123456789AB"},
+		{"valid", UID("0123456789ABCDEF"), "0123456789ABCDEF"},
 		{"empty", UID(""), ""},
 		{"invalid", UID("bad"), "bad"},
 	}

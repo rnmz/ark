@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+
+	"github.com/lib/pq"
 )
 
 func TestFileRow_File(t *testing.T) {
@@ -15,8 +17,8 @@ func TestFileRow_File(t *testing.T) {
 		{
 			name: "success",
 			row: fileRow{
-				ID:          "0123456789AB",
-				Folder:      "0",
+				ID:          "0123456789ABCDEF",
+				Folder:      "0/0",
 				Ext:         ".txt",
 				Name:        "greeting.txt",
 				ContentType: "text/plain",
@@ -30,7 +32,7 @@ func TestFileRow_File(t *testing.T) {
 		},
 		{
 			name:    "invalid character",
-			row:     fileRow{ID: "0123456789AI"},
+			row:     fileRow{ID: "0123456789ABCDEI"},
 			wantErr: true,
 		},
 	}
@@ -77,6 +79,26 @@ func TestNotFound(t *testing.T) {
 			}
 			if !errors.Is(got, tt.want) {
 				t.Fatalf("notFound(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsUniqueViolation(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"unique violation", &pq.Error{Code: "23505"}, true},
+		{"other pq error", &pq.Error{Code: "23503"}, false},
+		{"non pq error", errors.New("boom"), false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isUniqueViolation(tt.err); got != tt.want {
+				t.Fatalf("isUniqueViolation(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
 	}

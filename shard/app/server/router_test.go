@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"ark/shard/app/config"
 	storage "ark/shard/app/data"
@@ -70,7 +71,7 @@ func TestRegisterRoutes(t *testing.T) {
 				}
 				return storage.File{
 					ID:          uid,
-					Folder:      "0",
+					Folder:      "0/0",
 					Ext:         p.Ext,
 					Name:        p.Name,
 					ContentType: p.ContentType,
@@ -107,7 +108,7 @@ func TestRegisterRoutes(t *testing.T) {
 
 		uploadReq := httptest.NewRequest(http.MethodPost, "/file", bytes.NewReader(buf.Bytes()))
 		uploadReq.Header.Set("Content-Type", mw.FormDataContentType())
-		uploadReq.Header.Set("X-Signature", signHeader(testSecret, buf.Bytes()))
+		setSignature(uploadReq, testSecret, http.MethodPost, "/file", buf.Bytes(), time.Now(), "upload-nonce")
 		uploadResp, uploadBody := doRequest(t, app, uploadReq)
 		if uploadResp.StatusCode != fiber.StatusCreated {
 			t.Fatalf("upload status = %d, want %d", uploadResp.StatusCode, fiber.StatusCreated)
@@ -118,7 +119,7 @@ func TestRegisterRoutes(t *testing.T) {
 		}
 
 		downloadReq := httptest.NewRequest(http.MethodGet, "/file/"+uid.String(), nil)
-		downloadReq.Header.Set("X-Signature", signHeader(testSecret, nil))
+		setSignature(downloadReq, testSecret, http.MethodGet, "/file/"+uid.String(), nil, time.Now(), "download-nonce")
 		downloadResp, downloadBody := doRequest(t, app, downloadReq)
 		if downloadResp.StatusCode != fiber.StatusOK {
 			t.Fatalf("download status = %d, want %d", downloadResp.StatusCode, fiber.StatusOK)
