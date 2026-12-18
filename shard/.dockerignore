@@ -1,0 +1,15 @@
+.git
+.gitignore
+.idea
+.venv
+**/__pycache__
+**/*.pyc
+**/*.exe
+**/*.test
+**/*.out
+*.log
+logs
+storage
+config.json
+typespec/node_modules
+typespec/tsp-output

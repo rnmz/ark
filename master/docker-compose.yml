@@ -1,0 +1,131 @@
+name: ark-master
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: master
+      POSTGRES_USER: master
+      POSTGRES_PASSWORD: master
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/init-databases.sql:/docker-entrypoint-initdb.d/01-create-databases.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U master -d master"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  shard1:
+    build:
+      context: ../shard
+      dockerfile: Dockerfile
+    image: ark-shard:local
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./docker/shard1.docker.json:/app/config.json:ro
+      - shard1-storage:/app/storage
+      - shard1-logs:/app/logs
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "/app/shard", "-healthcheck", "-config", "/app/config.json"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  shard2:
+    build:
+      context: ../shard
+      dockerfile: Dockerfile
+    image: ark-shard:local
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./docker/shard2.docker.json:/app/config.json:ro
+      - shard2-storage:/app/storage
+      - shard2-logs:/app/logs
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "/app/shard", "-healthcheck", "-config", "/app/config.json"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  master:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ark-master:local
+    restart: unless-stopped
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      shard1:
+        condition: service_healthy
+      shard2:
+        condition: service_healthy
+    ports:
+      - "${MASTER_PORT:-8080}:8080"
+    volumes:
+      - ./docker/config.docker.json:/app/config.json:ro
+      - master-logs:/app/logs
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "/app/master", "-healthcheck", "-config", "/app/config.json"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  postgres-data:
+  master-logs:
+  shard1-storage:
+  shard1-logs:
+  shard2-storage:
+  shard2-logs:

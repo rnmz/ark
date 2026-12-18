@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: ark_test
+          POSTGRES_USER: ark
+          POSTGRES_PASSWORD: ark
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ark -d ark_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://ark:ark@127.0.0.1:5432/ark_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: |
+            shard/go.sum
+            master/go.sum
+            e2e/go.sum
+
+      - name: Format check
+        run: test -z "$(gofmt -l shard master e2e)"
+
+      - name: Vet
+        run: |
+          (cd shard && go vet ./...)
+          (cd master && go vet ./...)
+          (cd e2e && go vet ./...)
+
+      - name: Shard tests
+        working-directory: shard
+        run: go test -race ./...
+
+      - name: Master tests
+        working-directory: master
+        run: go test -race ./...
+
+      - name: End-to-end tests
+        working-directory: e2e
+        run: go test -race ./...
+
+  typespec:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir: [shard/typespec, master/typespec]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: ${{ matrix.dir }}/package-lock.json
+
+      - name: Install TypeSpec dependencies
+        working-directory: ${{ matrix.dir }}
+        run: npm ci
+
+      - name: Compile TypeSpec
+        working-directory: ${{ matrix.dir }}
+        run: npm run compile
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate compose configuration
+        run: docker compose -f master/docker-compose.yml config
+
+      - name: Build master image
+        run: docker build -t ark-master:ci master
+
+      - name: Build shard image
+        run: docker build -t ark-shard:ci shard

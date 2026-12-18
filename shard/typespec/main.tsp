@@ -71,4 +71,21 @@ interface Files {
     | UnauthorizedResponse
     | NotFoundResponse
     | InternalServerErrorResponse;
+
+  /**
+   * Delete a file by UID. Removes metadata and the stored blob.
+   */
+  @route("/file/{id}")
+  @delete
+  @summary("Delete a file by UID")
+  @doc("""
+    Delete a file by its 16-character UID. Removes the metadata row and the stored
+    blob from disk. Requires signed request headers.
+    """)
+  remove(...SignatureHeaders, @path id: UID):
+    | DeleteFileResponse
+    | BadRequestResponse
+    | UnauthorizedResponse
+    | NotFoundResponse
+    | InternalServerErrorResponse;
 }

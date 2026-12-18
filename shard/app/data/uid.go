@@ -19,6 +19,7 @@ var (
 	ErrCollision   = errors.New("too many uid collisions")
 	ErrDuplicateID = errors.New("duplicate file id")
 	ErrNoSpace     = errors.New("storage is full")
+	ErrCorrupt     = errors.New("stored file is corrupt")
 )
 
 var validUIDChar = func() [256]bool {

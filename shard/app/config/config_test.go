@@ -205,6 +205,17 @@ func TestValidateConfig(t *testing.T) {
 			mutate:  func(c *AppConfig) { c.Password = "" },
 			wantErr: true,
 		},
+		{
+			name:    "tls enabled without files",
+			mutate:  func(c *AppConfig) { c.TLS = TLS{Enabled: true} },
+			wantErr: true,
+		},
+		{
+			name: "tls enabled with files",
+			mutate: func(c *AppConfig) {
+				c.TLS = TLS{Enabled: true, CertFile: "/cert.pem", KeyFile: "/key.pem"}
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -242,5 +253,19 @@ func TestExampleConfigIsValid(t *testing.T) {
 	}
 	if len(cfg.AllowedFileTypes) == 0 {
 		t.Fatal("AllowedFileTypes is empty")
+	}
+}
+
+func TestDockerConfigIsValid(t *testing.T) {
+	path := filepath.Join("..", "..", "docker", "config.docker.json")
+	cfg, err := ReadConfig(path)
+	if err != nil {
+		t.Fatalf("ReadConfig(%s): %v", path, err)
+	}
+	if cfg.DB.Host != "postgres:5432" {
+		t.Fatalf("DB.Host = %q, want postgres:5432", cfg.DB.Host)
+	}
+	if cfg.Path == "" || cfg.SecretKey == "" || cfg.DB.DB == "" {
+		t.Fatalf("docker config has empty required fields: %+v", cfg)
 	}
 }

@@ -21,6 +21,25 @@ applied. All entries and project documentation are in English.
 
 ## 2026-12-17
 
+### Checksums, deletion, migrations, graceful shutdown
+
+- Added SHA-256 checksums for stored files:
+  - `Store` hashes bytes while streaming to the temp file and returns `Stored.Checksum`.
+  - `files` table has a `checksum` column (migration `0002_add_checksum.sql`).
+  - `Files.Open` verifies the blob against metadata before serving and returns
+    `ErrCorrupt` on mismatch (HTTP `500`).
+  - `GET /file/:id` returns `X-Checksum-SHA256`.
+- Added `DELETE /file/:id` (signed) returning `204 No Content`, backed by the existing
+  `Files.Delete` metadata + blob deletion path.
+- Added embedded versioned migrations (`migrations/run.go`) applied automatically at
+  startup and tracked in `schema_migrations`; the Docker Compose initdb mount was removed
+  because the service now migrates itself.
+- `main.go` now handles SIGINT/SIGTERM with Fiber `GracefulContext` and a 10-second
+  shutdown timeout, so defers (DB/store/log closes) run on container stop.
+- Added optional direct TLS (`tls.enabled`, `tls.cert_file`, `tls.key_file`, TLS 1.2+)
+  for both the listener and the local `-healthcheck` request.
+- Updated TypeSpec, `ARCH.md`, `AGENTS.md`, and tests.
+
 ### Data layer redesign
 
 - Reworked `app/data` around a simple two-part model:
@@ -92,6 +111,23 @@ applied. All entries and project documentation are in English.
   (`^[0-9A-HJKMNP-TV-Z]{16}$`).
 - **Compatibility note:** existing IDs and rows with 12-character IDs are not compatible
   with the new schema; regenerate/recreate the `files` table for this early project.
+
+### Docker container and compose stack
+
+- Added a multi-stage `Dockerfile`: `golang:1.27-alpine` builder producing a static
+  stripped binary, and `gcr.io/distroless/static-debian12:nonroot` runtime with no shell,
+  non-root UID/GID `65532`, read-only-friendly layout, and `/app/storage` + `/app/logs`.
+- Added `-healthcheck` flag to the binary: reads the config, calls `GET /ping` on
+  `127.0.0.1:<port>`, and validates `200 {"status":"ok"}`. Used by Docker/Compose
+  healthchecks; covered by `TestCheckHealth`.
+- Added `docker-compose.yml` with `postgres:17-alpine` (healthcheck, persistent volume,
+  initial migration mounted in `/docker-entrypoint-initdb.d`) and `shard` (depends on
+  healthy DB, `read_only`, `tmpfs /tmp`, `cap_drop: ALL`, `no-new-privileges`, `init: true`,
+  log rotation, volumes for storage/logs).
+- Added `docker/config.docker.json`, `.dockerignore`, and Docker instructions in
+  `AGENTS.md`/`ARCH.md`.
+- Note: Docker is not installed in the development environment, so the image build was not
+  executed locally; Go build/vet/tests pass.
 
 ### Stronger request signing
 

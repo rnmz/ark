@@ -1,0 +1,51 @@
+{
+  "mode": "release",
+  "log_level": "info",
+  "log_dir": "./logs",
+  "name": "master",
+
+  "port": 8080,
+  "allowed_hosts": ["localhost", "127.0.0.1"],
+  "secret_key": "change-me-to-a-random-32-byte-key!!",
+  "encryption_key": "change-me-to-a-random-32-byte-key!!",
+  "shard_timeout": 30,
+  "health_check_interval": 30,
+
+  "auth": {
+    "keys": [
+      {"name": "admin", "key": "change-me-admin-key-at-least-32-bytes!", "role": "admin"},
+      {"name": "client", "key": "change-me-client-key-at-least-32-bytes", "role": "client"}
+    ]
+  },
+
+  "max_file_size": 104857600,
+  "temp_dir": "/tmp",
+  "temp_max_age_seconds": 3600,
+  "temp_cleanup_interval_seconds": 600,
+  "min_free_space_mb": 128,
+  "allowed_file_types": ["*"],
+
+  "db": "master",
+  "host": "postgres:5432",
+  "username": "master",
+  "password": "master",
+  "db_modes": [],
+
+  "replication": {"factor": 2},
+  "rate_limit": {"max": 600, "window_seconds": 60},
+  "repair": {"interval_seconds": 60, "batch": 100},
+  "shards": [
+    {
+      "name": "shard1",
+      "url": "http://shard1:9090",
+      "secret_key": "change-me-to-a-random-32-byte-key!!",
+      "weight": 1
+    },
+    {
+      "name": "shard2",
+      "url": "http://shard2:9090",
+      "secret_key": "change-me-to-a-random-32-byte-key!!",
+      "weight": 1
+    }
+  ]
+}

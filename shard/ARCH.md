@@ -13,6 +13,7 @@ Fiber v3 HTTP app (app/server)
   |  GET /ping          -> Handler.Ping
   |  POST /file         -> xSignatureMiddleware -> Handler.Upload
   |  GET /file/:id      -> xSignatureMiddleware -> Handler.Download
+  |  DELETE /file/:id   -> xSignatureMiddleware -> Handler.Delete
   v
 storage.Files facade (app/data/file.go)
   |-----------------------------|
@@ -20,11 +21,12 @@ storage.Files facade (app/data/file.go)
 storage.Store (disk)        metadata (PostgreSQL via sqlx)
   - <top>/<sub>/<uid><ext>    - files table
   - max 2^16 folders/level    - id, folder, ext, name,
-  - max 2^16 files/leaf         content_type, size, created_at
+  - max 2^16 files/leaf         content_type, size, checksum, created_at
 ```
 
 Entry point: `main.go` loads config, initializes logging, opens PostgreSQL with `sqlx`,
-opens the disk store, wires `storage.Files` into the Fiber app, and starts listening.
+applies embedded migrations, opens the disk store, wires `storage.Files` into the Fiber
+app, and serves until SIGINT/SIGTERM triggers a graceful shutdown.
 
 ## HTTP API
 
@@ -71,9 +73,20 @@ Looks up metadata by UID, resolves the blob from `(folder, id, ext)`, and stream
 
 - Invalid UID format → `400 Bad Request`.
 - Metadata not found or blob missing → `404 Not Found`.
-- Success → `200 OK` with the stored bytes, `Content-Type` from metadata, and
-  `Content-Disposition: attachment; filename="<original name>"`.
+- Success → `200 OK` with the stored bytes, `Content-Type` from metadata,
+  `Content-Disposition: attachment; filename="<original name>"`, and
+  `X-Checksum-SHA256` with the stored lowercase hex SHA-256.
+- The blob is verified against its metadata checksum before streaming; corruption returns
+  `500` and never serves altered bytes.
 - No compression is applied; files arrive already compressed.
+
+### `DELETE /file/:id`
+
+Deletes metadata and the stored blob by UID. Requires signed request headers.
+
+- Invalid UID → `400 Bad Request`.
+- Missing metadata → `404 Not Found`.
+- Success → `204 No Content`.
 
 ### Authentication
 
@@ -216,14 +229,17 @@ CREATE TABLE files (
     name         text        NOT NULL,
     content_type text        NOT NULL,
     size         bigint      NOT NULL CHECK (size >= 0),
+    checksum     text        NOT NULL DEFAULT '',
     created_at   timestamptz NOT NULL DEFAULT now()
 );
 ```
 
-- `insert` writes `id, folder, ext, name, content_type, size` and returns `created_at`.
+- `insert` writes `id, folder, ext, name, content_type, size, checksum` and returns `created_at`.
 - `get` selects by `id`; missing row maps to `ErrNotFound`.
 - `delete` removes and returns the row so the caller can delete the blob.
 - Row IDs are re-validated with `ParseUID` when scanned.
+- Schema migrations live in `migrations/` as embedded SQL files and are applied at startup
+  by `migrations.Run`, which records applied versions in `schema_migrations`.
 
 ### Files facade
 
@@ -250,10 +266,33 @@ CREATE TABLE files (
 - `Download` streams the file with `SendStream`; fasthttp closes the `*os.File` after the
   stream is consumed.
 
+## Docker (`Dockerfile`, `docker-compose.yml`)
+
+- **Build stage:** `golang:1.27-alpine`, downloads modules from `go.mod`/`go.sum`, then
+  builds a static binary with `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, and
+  `-ldflags="-s -w -buildid="`.
+- **Runtime stage:** `gcr.io/distroless/static-debian12:nonroot`, working directory
+  `/app`, binary at `/app/shard`, writable `/app/storage` and `/app/logs` directories owned
+  by UID/GID `65532`, no shell and no package manager.
+- **Entrypoint:** `/app/shard -config /app/config.json`; default port `9090`.
+- **Healthcheck:** `/app/shard -healthcheck -config /app/config.json` reads the config,
+  requests `GET http://127.0.0.1:<port>/ping`, and verifies `200 {"status":"ok"}`.
+- **Compose stack:** `postgres:17-alpine` (internal network only, `pg_isready` healthcheck,
+  `postgres-data` volume; the shard applies embedded migrations at startup) and `shard`
+  (depends on healthy PostgreSQL, host port `${SHARD_PORT:-9090}`, `read_only` root
+  filesystem, `tmpfs` `/tmp`, `cap_drop: ALL`, `no-new-privileges`, `init: true`, JSON log
+  rotation).
+- **Volumes:** `shard-storage` → `/app/storage`, `shard-logs` → `/app/logs`, and
+  `docker/config.docker.json` mounted read-only at `/app/config.json`.
+- **Production notes:** change `secret_key` and PostgreSQL credentials in both
+  `docker/config.docker.json` and `docker-compose.yml`, terminate TLS in front of the
+  container, and back up the storage and PostgreSQL volumes. Migrations are applied
+  automatically by the shard process and tracked in `schema_migrations`.
+
 ## TypeSpec API documentation (`typespec/`)
 
 - `typespec/main.tsp` — service metadata, local server URL, and operations for
-  `GET /ping`, `POST /file`, and `GET /file/{id}`.
+  `GET /ping`, `POST /file`, `GET /file/{id}`, and `DELETE /file/{id}`.
 - `typespec/models.tsp` — `UID`, request/response models, signed-header model
   (`X-Signature`, `X-Timestamp`, `X-Nonce`),
   multipart upload payload, binary download response, and plain-text error responses.
@@ -275,7 +314,8 @@ Validation requires:
 - `max_range_size > 0`, `block_size > 0`, `max_file_size > 0`;
 - `secret_key` at least 32 bytes;
 - non-empty storage `path`;
-- non-empty DB name, host, username, and password.
+- non-empty DB name, host, username, and password;
+- `tls.cert_file` and `tls.key_file` when `tls.enabled` is true (TLS 1.2+).
 
 Defaults: mode `debug`, log level `info`, log dir `./logs`, allowed hosts
 `localhost`/`127.0.0.1`, allowed file types `*`.

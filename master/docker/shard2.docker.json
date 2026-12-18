@@ -1,0 +1,22 @@
+{
+  "mode": "release",
+  "log_level": "info",
+  "log_dir": "./logs",
+  "name": "shard2",
+
+  "port": 9090,
+  "allowed_hosts": ["localhost", "127.0.0.1"],
+  "max_range_size": 10,
+  "secret_key": "change-me-to-a-random-32-byte-key!!",
+
+  "path": "./storage",
+  "max_file_size": 104857600,
+  "block_size": 4096,
+  "allowed_file_types": ["*"],
+
+  "db": "shard2",
+  "host": "postgres:5432",
+  "username": "master",
+  "password": "master",
+  "db_modes": []
+}

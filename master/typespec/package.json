@@ -1,0 +1,15 @@
+{
+  "name": "ark-master-typespec",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "compile": "tsp compile .",
+    "format": "tsp format \"**/*.tsp\""
+  },
+  "devDependencies": {
+    "@typespec/compiler": "^1.19.0",
+    "@typespec/http": "^1.19.0",
+    "@typespec/openapi3": "^1.19.0"
+  }
+}

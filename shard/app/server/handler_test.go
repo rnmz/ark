@@ -21,6 +21,7 @@ import (
 type fakeFileStore struct {
 	upload func(ctx context.Context, p storage.UploadParams, r io.Reader) (storage.File, error)
 	open   func(ctx context.Context, id storage.UID) (storage.File, *os.File, error)
+	remove func(ctx context.Context, id storage.UID) error
 }
 
 func (f *fakeFileStore) Upload(ctx context.Context, p storage.UploadParams, r io.Reader) (storage.File, error) {
@@ -31,6 +32,13 @@ func (f *fakeFileStore) Open(ctx context.Context, id storage.UID) (storage.File,
 	return f.open(ctx, id)
 }
 
+func (f *fakeFileStore) Delete(ctx context.Context, id storage.UID) error {
+	if f.remove != nil {
+		return f.remove(ctx, id)
+	}
+	return errors.New("unexpected Delete")
+}
+
 func newHandlerApp(h *Handler) *fiber.App {
 	app := fiber.New(fiber.Config{
 		JSONEncoder: marshalJSON,
@@ -39,6 +47,7 @@ func newHandlerApp(h *Handler) *fiber.App {
 	app.Get("/ping", h.Ping)
 	app.Post("/file", h.Upload)
 	app.Get("/file/:id", h.Download)
+	app.Delete("/file/:id", h.Delete)
 	return app
 }
 
@@ -204,6 +213,7 @@ func TestHandler_Download(t *testing.T) {
 					Name:        "greeting.txt",
 					ContentType: "text/plain",
 					Size:        int64(len(content)),
+					Checksum:    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 				}, blob, nil
 			},
 		}
@@ -223,6 +233,9 @@ func TestHandler_Download(t *testing.T) {
 		}
 		if got := resp.Header.Get("Content-Disposition"); !strings.Contains(got, "greeting.txt") {
 			t.Fatalf("Content-Disposition = %q, want filename greeting.txt", got)
+		}
+		if got := resp.Header.Get(ChecksumHeader); got != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" {
+			t.Fatalf("%s = %q, want checksum", ChecksumHeader, got)
 		}
 	})
 
@@ -249,6 +262,67 @@ func TestHandler_Download(t *testing.T) {
 		resp, _ := doRequest(t, app, req)
 		if resp.StatusCode != fiber.StatusNotFound {
 			t.Fatalf("status = %d, want %d", resp.StatusCode, fiber.StatusNotFound)
+		}
+	})
+}
+
+func TestHandler_Delete(t *testing.T) {
+	uid := storage.NewUID()
+
+	t.Run("success", func(t *testing.T) {
+		var gotID storage.UID
+		store := &fakeFileStore{
+			remove: func(_ context.Context, id storage.UID) error {
+				gotID = id
+				return nil
+			},
+		}
+		app := newHandlerApp(NewHandler(store))
+
+		req := httptest.NewRequest(http.MethodDelete, "/file/"+uid.String(), nil)
+		resp, _ := doRequest(t, app, req)
+		if resp.StatusCode != fiber.StatusNoContent {
+			t.Fatalf("status = %d, want %d", resp.StatusCode, fiber.StatusNoContent)
+		}
+		if gotID != uid {
+			t.Fatalf("deleted id = %s, want %s", gotID, uid)
+		}
+	})
+
+	t.Run("invalid id", func(t *testing.T) {
+		app := newHandlerApp(NewHandler(&fakeFileStore{}))
+		req := httptest.NewRequest(http.MethodDelete, "/file/not-a-valid-id", nil)
+		resp, _ := doRequest(t, app, req)
+		if resp.StatusCode != fiber.StatusBadRequest {
+			t.Fatalf("status = %d, want %d", resp.StatusCode, fiber.StatusBadRequest)
+		}
+	})
+
+	t.Run("not found", func(t *testing.T) {
+		store := &fakeFileStore{
+			remove: func(context.Context, storage.UID) error {
+				return storage.ErrNotFound
+			},
+		}
+		app := newHandlerApp(NewHandler(store))
+		req := httptest.NewRequest(http.MethodDelete, "/file/"+uid.String(), nil)
+		resp, _ := doRequest(t, app, req)
+		if resp.StatusCode != fiber.StatusNotFound {
+			t.Fatalf("status = %d, want %d", resp.StatusCode, fiber.StatusNotFound)
+		}
+	})
+
+	t.Run("internal error", func(t *testing.T) {
+		store := &fakeFileStore{
+			remove: func(context.Context, storage.UID) error {
+				return errors.New("disk failure")
+			},
+		}
+		app := newHandlerApp(NewHandler(store))
+		req := httptest.NewRequest(http.MethodDelete, "/file/"+uid.String(), nil)
+		resp, _ := doRequest(t, app, req)
+		if resp.StatusCode != fiber.StatusInternalServerError {
+			t.Fatalf("status = %d, want %d", resp.StatusCode, fiber.StatusInternalServerError)
 		}
 	})
 }
@@ -309,6 +383,7 @@ func TestMapServiceError(t *testing.T) {
 		{"not found", storage.ErrNotFound, fiber.StatusNotFound},
 		{"blob missing", fs.ErrNotExist, fiber.StatusNotFound},
 		{"storage full", storage.ErrNoSpace, fiber.StatusInsufficientStorage},
+		{"corrupt file", storage.ErrCorrupt, fiber.StatusInternalServerError},
 		{"internal", errors.New("boom"), fiber.StatusInternalServerError},
 	}
 

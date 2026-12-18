@@ -48,6 +48,7 @@ func CreateFiberApp(cfg config.AppConfig, files FileStore) *fiber.App {
 				SignatureHeader, TimestampHeader, NonceHeader,
 				"Accept-Encoding", "X-Requested-With", "Authorization", "Cache-Control",
 			},
+			ExposeHeaders: []string{ChecksumHeader},
 		}),
 	)
 	app.Use(optionsMiddleware())

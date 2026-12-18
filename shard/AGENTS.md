@@ -8,12 +8,13 @@ This file describes how agents and contributors should work in `ark/shard`.
 stores the raw bytes on local disk, stores metadata in PostgreSQL, and serves files
 back by their short UID.
 
-The service exposes exactly three HTTP endpoints:
+The service exposes four HTTP endpoints:
 
 - `GET /ping` — health check, returns `{"status":"ok"}`.
 - `POST /file` — upload a file as `multipart/form-data` (field `file`), returns the new
   file UID as JSON.
-- `GET /file/:id` — download a file by its UID.
+- `GET /file/:id` — download a file by its UID, with `X-Checksum-SHA256`.
+- `DELETE /file/:id` — delete a file by its UID.
 
 See [ARCH.md](ARCH.md) for the full architecture and API contract.
 
@@ -41,6 +42,14 @@ npm install
 npm run compile
 ```
 
+Run the full stack with Docker Compose (requires Docker):
+
+```bash
+docker compose up --build
+```
+
+The shard listens on `http://localhost:9090` (override host port with `SHARD_PORT`).
+
 ## Repository layout
 
 - `main.go` — process wiring: config, logger, PostgreSQL (`sqlx`), disk store, Fiber app.
@@ -53,8 +62,12 @@ npm run compile
 - `app/security/` — HMAC-SHA256 signing/verification.
 - `app/server/` — Fiber v3 HTTP layer (app setup, middleware, routes, handlers).
 - `app/service/` — server info helpers.
-- `migrations/` — SQL schema files.
+- `migrations/` — embedded SQL schema migrations plus the startup runner (`schema_migrations`).
 - `typespec/` — TypeSpec API documentation and OpenAPI emitter config.
+- `Dockerfile` — multi-stage static build + distroless non-root runtime image.
+- `docker-compose.yml` — local stack: shard + PostgreSQL with healthchecks and volumes.
+- `docker/config.docker.json` — container config (PostgreSQL host `postgres:5432`).
+- `.dockerignore` — build-context exclusions.
 - `ARCH.md` — architecture and design details.
 - `HISTORY.md` — chronological log of all project changes and update workflow.
 
@@ -84,7 +97,9 @@ npm run compile
    - UIDs are 16 Crockford base32 characters (80 bits of `crypto/rand` entropy), so the
      birthday-paradox collision probability is negligible for shard-scale storage.
    - Metadata stores where the file lives (`folder` as `"folder1/folder2"`), its `ext`,
-     `size`, original `name`, and `content_type`.
+     `size`, original `name`, `content_type`, and lowercase hex SHA-256 `checksum`.
+   - Blobs are hashed while streaming to disk; `Files.Open` verifies the blob checksum
+     before serving and returns `ErrCorrupt` on mismatch.
    - Writes go to a temporary file in the store root, then are published with a hard link
      so a partial file is never visible. If the DB insert fails, the blob is deleted.
    - Collision handling is two-level: `fs.ErrExist` retries a new UID in the folder, and a
@@ -93,9 +108,9 @@ npm run compile
 6. **Tests:** every source file has tests. Each method/endpoint should have at least three
    cases: two error cases (expected errors) and one success case. Add table-driven tests
    in the same style as the existing ones.
-7. **API shape:** keep the three endpoints exactly as described above. Do not change the
+7. **API shape:** keep the four endpoints exactly as described above. Do not change the
    `GET /ping` response body.
-8. **Auth:** `/file` routes require `X-Signature`, `X-Timestamp`, and `X-Nonce`.
+8. **Auth:** `/file` routes (including `DELETE`) require `X-Signature`, `X-Timestamp`, and `X-Nonce`.
    `X-Signature = hex(HMAC-SHA256(secret_key, canonical_request))`, where
    `canonical_request` is `METHOD`, `REQUEST_TARGET`, `X-Timestamp`, `X-Nonce`, and
    `hex(SHA256(body))` joined by newline characters. Timestamps must be within ±5 minutes;
@@ -123,5 +138,6 @@ npm run compile
 - `go vet ./...`
 - `go test ./...`
 - `cd typespec && npm run compile` when the HTTP API or models change.
+- `docker compose up --build` when Docker changes are made (if Docker is available).
 - Update `ARCH.md` / `AGENTS.md` when behavior or contracts change.
 - Append an entry to `HISTORY.md` describing the change.

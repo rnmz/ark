@@ -16,10 +16,14 @@ import (
 	"github.com/gofiber/fiber/v3"
 )
 
+// ChecksumHeader carries the lowercase hex SHA-256 of the stored file bytes.
+const ChecksumHeader = "X-Checksum-SHA256"
+
 // FileStore is the data-layer contract required by HTTP handlers.
 type FileStore interface {
 	Upload(ctx context.Context, p storage.UploadParams, r io.Reader) (storage.File, error)
 	Open(ctx context.Context, id storage.UID) (storage.File, *os.File, error)
+	Delete(ctx context.Context, id storage.UID) error
 }
 
 // Handler serves the public HTTP API.
@@ -101,9 +105,24 @@ func (h *Handler) Download(c fiber.Ctx) error {
 	if disposition := contentDisposition(meta.Name); disposition != "" {
 		c.Set(fiber.HeaderContentDisposition, disposition)
 	}
+	if meta.Checksum != "" {
+		c.Set(ChecksumHeader, meta.Checksum)
+	}
 
 	c.Status(fiber.StatusOK)
 	return c.SendStream(blob, int(meta.Size))
+}
+
+// Delete handles DELETE /file/:id.
+func (h *Handler) Delete(c fiber.Ctx) error {
+	id, err := storage.ParseUID(c.Params("id"))
+	if err != nil {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid file id")
+	}
+	if err := h.files.Delete(c.Context(), id); err != nil {
+		return mapServiceError(err)
+	}
+	return c.SendStatus(fiber.StatusNoContent)
 }
 
 // cleanFilename strips path components and control characters from a client filename.
@@ -139,6 +158,9 @@ func mapServiceError(err error) error {
 		return fiber.NewError(fiber.StatusNotFound, "file not found")
 	case errors.Is(err, storage.ErrNoSpace):
 		return fiber.NewError(fiber.StatusInsufficientStorage, "storage is full")
+	case errors.Is(err, storage.ErrCorrupt):
+		slog.Error("[Fiber] stored file failed integrity check", "error", err)
+		return fiber.NewError(fiber.StatusInternalServerError, "file is corrupt")
 	default:
 		slog.Error("[Fiber] file operation failed", "error", err)
 		return fiber.NewError(fiber.StatusInternalServerError, "internal server error")

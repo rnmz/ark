@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 
@@ -63,6 +65,61 @@ func TestPostgresDSN(t *testing.T) {
 			}
 			if u.Query().Get("sslmode") != "disable" {
 				t.Fatalf("sslmode = %q, want disable", u.Query().Get("sslmode"))
+			}
+		})
+	}
+}
+
+func TestCheckHealth(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler http.HandlerFunc
+		wantErr bool
+	}{
+		{
+			name: "success",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"ok"}`))
+			},
+		},
+		{
+			name: "unexpected status",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid json",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{`))
+			},
+			wantErr: true,
+		},
+		{
+			name: "wrong status field",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"status":"degraded"}`))
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(tt.handler)
+			defer srv.Close()
+
+			err := checkHealth(srv.Client(), srv.URL)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("checkHealth succeeded, want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("checkHealth: %v", err)
 			}
 		})
 	}
