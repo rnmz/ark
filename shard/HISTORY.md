@@ -21,6 +21,25 @@ applied. All entries and project documentation are in English.
 
 ## 2026-12-17
 
+### Checksums, deletion, migrations, graceful shutdown
+
+- Added SHA-256 checksums for stored files:
+  - `Store` hashes bytes while streaming to the temp file and returns `Stored.Checksum`.
+  - `files` table has a `checksum` column (migration `0002_add_checksum.sql`).
+  - `Files.Open` verifies the blob against metadata before serving and returns
+    `ErrCorrupt` on mismatch (HTTP `500`).
+  - `GET /file/:id` returns `X-Checksum-SHA256`.
+- Added `DELETE /file/:id` (signed) returning `204 No Content`, backed by the existing
+  `Files.Delete` metadata + blob deletion path.
+- Added embedded versioned migrations (`migrations/run.go`) applied automatically at
+  startup and tracked in `schema_migrations`; the Docker Compose initdb mount was removed
+  because the service now migrates itself.
+- `main.go` now handles SIGINT/SIGTERM with Fiber `GracefulContext` and a 10-second
+  shutdown timeout, so defers (DB/store/log closes) run on container stop.
+- Added optional direct TLS (`tls.enabled`, `tls.cert_file`, `tls.key_file`, TLS 1.2+)
+  for both the listener and the local `-healthcheck` request.
+- Updated TypeSpec, `ARCH.md`, `AGENTS.md`, and tests.
+
 ### Data layer redesign
 
 - Reworked `app/data` around a simple two-part model:

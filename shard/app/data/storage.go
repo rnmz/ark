@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -57,9 +59,10 @@ type subFolder struct {
 // Stored is the result of saving a file into Store.
 // Folder is the relative leaf folder path "top/sub".
 type Stored struct {
-	ID     UID
-	Folder string
-	Size   int64
+	ID       UID
+	Folder   string
+	Size     int64
+	Checksum string // lowercase hex SHA-256 of the stored bytes
 }
 
 // Option configures Store.
@@ -246,7 +249,7 @@ func (s *Store) save(ext string, r io.Reader, publish func(Stored) error) (Store
 		return Stored{}, fmt.Errorf("%w: %q", ErrBadExt, ext)
 	}
 
-	tmpName, size, err := s.writeTemp(r)
+	tmpName, size, checksum, err := s.writeTemp(r)
 	if err != nil {
 		return Stored{}, err
 	}
@@ -263,7 +266,7 @@ func (s *Store) save(ext string, r io.Reader, publish func(Stored) error) (Store
 		err = s.root.Link(tmpName, rel)
 		switch {
 		case err == nil:
-			stored := Stored{ID: id, Folder: folderName, Size: size}
+			stored := Stored{ID: id, Folder: folderName, Size: size, Checksum: checksum}
 			if publish == nil {
 				return stored, nil
 			}
@@ -311,10 +314,10 @@ func (s *Store) Delete(folderName string, id UID, ext string) error {
 	return nil
 }
 
-func (s *Store) writeTemp(r io.Reader) (string, int64, error) {
+func (s *Store) writeTemp(r io.Reader) (string, int64, string, error) {
 	tmp, tmpName, err := s.createTemp()
 	if err != nil {
-		return "", 0, err
+		return "", 0, "", err
 	}
 	remove := true
 	defer func() {
@@ -326,20 +329,21 @@ func (s *Store) writeTemp(r io.Reader) (string, int64, error) {
 		}
 	}()
 
-	size, err := io.Copy(tmp, r)
+	hash := sha256.New()
+	size, err := io.Copy(io.MultiWriter(tmp, hash), r)
 	if err != nil {
-		return "", 0, fmt.Errorf("writing temp file: %w", err)
+		return "", 0, "", fmt.Errorf("writing temp file: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
-		return "", 0, fmt.Errorf("syncing temp file: %w", err)
+		return "", 0, "", fmt.Errorf("syncing temp file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		tmp = nil
-		return "", 0, fmt.Errorf("closing temp file: %w", err)
+		return "", 0, "", fmt.Errorf("closing temp file: %w", err)
 	}
 	tmp = nil
 	remove = false
-	return tmpName, size, nil
+	return tmpName, size, hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func (s *Store) createTemp() (*os.File, string, error) {

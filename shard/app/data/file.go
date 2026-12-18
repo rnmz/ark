@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +43,7 @@ func (f *Files) Upload(ctx context.Context, p UploadParams, r io.Reader) (File, 
 			Name:        p.Name,
 			ContentType: p.ContentType,
 			Size:        stored.Size,
+			Checksum:    stored.Checksum,
 		}
 		return f.meta.insert(ctx, &file)
 	})
@@ -63,7 +66,29 @@ func (f *Files) Open(ctx context.Context, id UID) (File, *os.File, error) {
 	if err != nil {
 		return File{}, nil, err
 	}
+	if err := verifyChecksum(blob, file.Checksum); err != nil {
+		_ = blob.Close()
+		return File{}, nil, fmt.Errorf("%w: %s: %v", ErrCorrupt, id, err)
+	}
 	return file, blob, nil
+}
+
+func verifyChecksum(blob *os.File, expected string) error {
+	if expected == "" {
+		return nil
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, blob); err != nil {
+		return fmt.Errorf("hash blob: %w", err)
+	}
+	if _, err := blob.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("rewind blob: %w", err)
+	}
+	actual := hex.EncodeToString(hash.Sum(nil))
+	if actual != expected {
+		return fmt.Errorf("checksum mismatch: got %s, want %s", actual, expected)
+	}
+	return nil
 }
 
 func (f *Files) Delete(ctx context.Context, id UID) error {

@@ -7,10 +7,11 @@ documentation.
 
 ## Files
 
-- `main.tsp` — service metadata, server URL, and the three HTTP operations:
+- `main.tsp` — service metadata, server URL, and the HTTP operations:
   - `GET /ping`
   - `POST /file`
   - `GET /file/{id}`
+  - `DELETE /file/{id}`
 - `models.tsp` — request, response, error, header, and UID models with documentation.
 - `tspconfig.yaml` — configures the `@typespec/openapi3` emitter.
 - `package.json` — TypeSpec compiler/emitter dependencies and scripts.
@@ -34,7 +35,8 @@ Run `npm run format` to format the TypeSpec sources.
 |---|---|---|---|---|
 | `GET` | `/ping` | Public | `200` `{"status":"ok"}` | Health check |
 | `POST` | `/file` | Signed headers | `201` `{"id":"<UID>"}` | Upload a file as `multipart/form-data` (part `file`) |
-| `GET` | `/file/{id}` | Signed headers | `200` raw file bytes | Download a file by 16-character UID |
+| `GET` | `/file/{id}` | Signed headers | `200` raw file bytes | Download a file by 16-character UID (with `X-Checksum-SHA256`) |
+| `DELETE` | `/file/{id}` | Signed headers | `204` | Delete a file by UID |
 
 ### Authentication
 
@@ -68,7 +70,7 @@ Errors are returned as plain text (`text/plain`), matching Fiber's default error
   folder.
 - `401 Unauthorized` — missing/invalid signature headers, expired timestamp, or replayed
   nonce.
-- `404 Not Found` — metadata or blob is missing (`GET /file/{id}`).
+- `404 Not Found` — metadata or blob is missing (`GET /file/{id}`, `DELETE /file/{id}`).
 - `413 Payload Too Large` — request body exceeds `max_file_size` (`BodyLimit`).
 - `500 Internal Server Error` — unexpected database or filesystem failure.
 - `507 Insufficient Storage` — all `2^48` storage slots are full.

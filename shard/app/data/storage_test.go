@@ -2,6 +2,8 @@ package storage_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -100,6 +102,8 @@ func TestSave_RoundTripAndLayout(t *testing.T) {
 
 	require.Equal(t, "0/0", stored.Folder)
 	require.Equal(t, int64(len(payload)), stored.Size)
+	sum := sha256.Sum256([]byte(payload))
+	require.Equal(t, hex.EncodeToString(sum[:]), stored.Checksum)
 	require.Equal(t, payload, string(readFile(t, store, stored, ".txt")))
 
 	files := listFiles(t, dir)

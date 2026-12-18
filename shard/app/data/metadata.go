@@ -25,6 +25,7 @@ type File struct {
 	Name        string // original client filename; never used in disk paths
 	ContentType string
 	Size        int64
+	Checksum    string // lowercase hex SHA-256 of the raw bytes
 	CreatedAt   time.Time
 }
 
@@ -40,6 +41,7 @@ type fileRow struct {
 	Name        string    `db:"name"`
 	ContentType string    `db:"content_type"`
 	Size        int64     `db:"size"`
+	Checksum    string    `db:"checksum"`
 	CreatedAt   time.Time `db:"created_at"`
 }
 
@@ -55,6 +57,7 @@ func (r fileRow) file() (File, error) {
 		Name:        r.Name,
 		ContentType: r.ContentType,
 		Size:        r.Size,
+		Checksum:    r.Checksum,
 		CreatedAt:   r.CreatedAt,
 	}, nil
 }
@@ -65,12 +68,12 @@ func (m metadata) insert(ctx context.Context, f *File) error {
 		return ErrInvalidID
 	}
 	const q = `
-		INSERT INTO files (id, folder, ext, name, content_type, size)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO files (id, folder, ext, name, content_type, size, checksum)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING created_at`
 
 	if err := m.db.GetContext(ctx, &f.CreatedAt, q,
-		f.ID.String(), f.Folder, f.Ext, f.Name, f.ContentType, f.Size); err != nil {
+		f.ID.String(), f.Folder, f.Ext, f.Name, f.ContentType, f.Size, f.Checksum); err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("%w: insert metadata %s: %v", ErrDuplicateID, f.ID, err)
 		}
@@ -113,7 +116,7 @@ func (m metadata) delete(ctx context.Context, id UID) (File, error) {
 }
 
 // fileColumns defines the column list and order for SELECT and RETURNING.
-const fileColumns = `id, folder, ext, name, content_type, size, created_at`
+const fileColumns = `id, folder, ext, name, content_type, size, checksum, created_at`
 
 func notFound(err error) error {
 	if errors.Is(err, sql.ErrNoRows) {

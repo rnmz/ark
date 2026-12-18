@@ -27,6 +27,7 @@ CREATE TABLE files (
     name         text        NOT NULL,
     content_type text        NOT NULL,
     size         bigint      NOT NULL CHECK (size >= 0),
+    checksum     text        NOT NULL DEFAULT '',
     created_at   timestamptz NOT NULL DEFAULT now()
 );`
 
@@ -174,6 +175,9 @@ func TestFiles_Lifecycle(t *testing.T) {
 	if uploaded.CreatedAt.IsZero() {
 		t.Fatal("CreatedAt is zero")
 	}
+	if uploaded.Checksum == "" {
+		t.Fatal("Checksum is empty")
+	}
 
 	diskFile := filepath.Join(dir, filepath.FromSlash(uploaded.Folder), uploaded.ID.String()+uploaded.Ext)
 	if _, err = os.Stat(diskFile); err != nil {
@@ -218,6 +222,27 @@ func TestFiles_Lifecycle(t *testing.T) {
 	}
 	if err = files.Delete(ctx, uploaded.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second Delete err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestFiles_CorruptBlob(t *testing.T) {
+	files, dir := openTestFiles(t)
+	ctx := context.Background()
+
+	up, err := files.Upload(ctx, UploadParams{
+		Name:        "a.txt",
+		ContentType: "text/plain",
+		Ext:         ".txt",
+	}, strings.NewReader("hello"))
+	if err != nil {
+		t.Fatalf("Upload: %v", err)
+	}
+	diskFile := filepath.Join(dir, filepath.FromSlash(up.Folder), up.ID.String()+up.Ext)
+	if err := os.WriteFile(diskFile, []byte("HELLO"), 0o644); err != nil {
+		t.Fatalf("corrupt blob: %v", err)
+	}
+	if _, _, err := files.Open(ctx, up.ID); !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("Open corrupt blob err = %v, want ErrCorrupt", err)
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	jsonv2 "encoding/json/v2"
 	"flag"
 	"fmt"
@@ -10,12 +11,16 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"ark/shard/app/config"
 	storage "ark/shard/app/data"
 	"ark/shard/app/server"
+	"ark/shard/migrations"
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/jmoiron/sqlx"
 	_ "github.com/lib/pq"
 )
@@ -57,10 +62,13 @@ func run(configPath string) error {
 	}
 	defer db.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
 		return fmt.Errorf("ping database: %w", err)
+	}
+	if err := migrations.Run(ctx, db); err != nil {
+		return fmt.Errorf("run migrations: %w", err)
 	}
 
 	store, err := storage.Open(cfg.Path)
@@ -71,9 +79,27 @@ func run(configPath string) error {
 
 	files := storage.NewFiles(store, db)
 	app := server.CreateFiberApp(cfg, files)
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	addr := fmt.Sprintf(":%d", cfg.Port)
-	slog.Info("starting server", "addr", addr, "storage", cfg.Path)
-	if err := app.Listen(addr); err != nil {
+	slog.Info("starting server", "addr", addr, "storage", cfg.Path, "tls", cfg.TLS.Enabled)
+	listenCfg := fiber.ListenConfig{
+		GracefulContext: sigCtx,
+		ShutdownTimeout: 10 * time.Second,
+	}
+	if cfg.TLS.Enabled {
+		cert, err := tls.LoadX509KeyPair(cfg.TLS.CertFile, cfg.TLS.KeyFile)
+		if err != nil {
+			return fmt.Errorf("load tls keypair: %w", err)
+		}
+		listenCfg.TLSConfig = &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			MinVersion:   tls.VersionTLS12,
+		}
+	}
+	if err := app.Listen(addr, listenCfg); err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
 	return nil
@@ -85,7 +111,14 @@ func runHealthcheck(configPath string) error {
 		return err
 	}
 	client := &http.Client{Timeout: 2 * time.Second}
-	return checkHealth(client, fmt.Sprintf("http://127.0.0.1:%d/ping", cfg.Port))
+	scheme := "http"
+	if cfg.TLS.Enabled {
+		scheme = "https"
+		client.Transport = &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // local loopback healthcheck
+		}
+	}
+	return checkHealth(client, fmt.Sprintf("%s://127.0.0.1:%d/ping", scheme, cfg.Port))
 }
 
 func checkHealth(client *http.Client, url string) error {

@@ -87,10 +87,21 @@ model FileDownloadResponse {
   @header("Content-Disposition")
   contentDisposition: string;
 
+  /** Lowercase hex SHA-256 of the stored file bytes. */
+  @doc("Lowercase hex SHA-256 of the stored file bytes. The shard verifies the blob against this checksum before streaming.")
+  @header("X-Checksum-SHA256")
+  checksum?: string;
+
   /** Raw file bytes. */
   @doc("Raw file bytes.")
   @body
   body: bytes;
+}
+
+/** Successful file deletion response. */
+@doc("Successful file deletion response.")
+model DeleteFileResponse {
+  @statusCode statusCode: 204;
 }
 
 /** 400 Bad Request. */

@@ -205,6 +205,17 @@ func TestValidateConfig(t *testing.T) {
 			mutate:  func(c *AppConfig) { c.Password = "" },
 			wantErr: true,
 		},
+		{
+			name:    "tls enabled without files",
+			mutate:  func(c *AppConfig) { c.TLS = TLS{Enabled: true} },
+			wantErr: true,
+		},
+		{
+			name: "tls enabled with files",
+			mutate: func(c *AppConfig) {
+				c.TLS = TLS{Enabled: true, CertFile: "/cert.pem", KeyFile: "/key.pem"}
+			},
+		},
 	}
 
 	for _, tt := range tests {

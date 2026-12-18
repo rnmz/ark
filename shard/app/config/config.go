@@ -14,6 +14,15 @@ type AppConfig struct {
 	Server
 	File
 	DB
+	TLS TLS `json:"tls,omitempty"`
+}
+
+// TLS configures direct HTTPS termination. Leave disabled when TLS terminates
+// in front of the shard.
+type TLS struct {
+	Enabled  bool   `json:"enabled,omitempty"`
+	CertFile string `json:"cert_file,omitempty"`
+	KeyFile  string `json:"key_file,omitempty"`
 }
 
 type App struct {
@@ -113,6 +122,9 @@ func validateConfig(config *AppConfig) error {
 	}
 	if config.DB.DB == "" || config.Host == "" || config.Username == "" || config.Password == "" {
 		return AppConfigError{Reason: "[DB] invalid config: missing credentials"}
+	}
+	if config.TLS.Enabled && (config.TLS.CertFile == "" || config.TLS.KeyFile == "") {
+		return AppConfigError{Reason: "[TLS] cert_file and key_file are required when tls.enabled is true"}
 	}
 
 	return nil

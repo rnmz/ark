@@ -90,6 +90,12 @@ func TestRegisterRoutes(t *testing.T) {
 					Size:        int64(len(content)),
 				}, blob, nil
 			},
+			remove: func(_ context.Context, id storage.UID) error {
+				if id != uid {
+					t.Fatalf("delete id = %s, want %s", id, uid)
+				}
+				return nil
+			},
 		}
 		app := CreateFiberApp(config.AppConfig{Server: config.Server{SecretKey: testSecret}}, store)
 
@@ -126,6 +132,13 @@ func TestRegisterRoutes(t *testing.T) {
 		}
 		if downloadBody != string(content) {
 			t.Fatalf("download body = %q, want %q", downloadBody, content)
+		}
+
+		deleteReq := httptest.NewRequest(http.MethodDelete, "/file/"+uid.String(), nil)
+		setSignature(deleteReq, testSecret, http.MethodDelete, "/file/"+uid.String(), nil, time.Now(), "delete-nonce")
+		deleteResp, _ := doRequest(t, app, deleteReq)
+		if deleteResp.StatusCode != fiber.StatusNoContent {
+			t.Fatalf("delete status = %d, want %d", deleteResp.StatusCode, fiber.StatusNoContent)
 		}
 	})
 
